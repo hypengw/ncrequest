@@ -23,6 +23,7 @@ public:
     auto next() -> coro<Result<Option<Bytes>>>;
     auto collect() -> coro<Result<Bytes>>;
     auto collect(usize limit) -> coro<Result<Bytes>>;
+    auto collect(usize limit, rstd::alloc::SharedAllocator allocator) -> coro<Result<Bytes>>;
     auto text() -> coro<Result<String>>;
     auto text(usize limit) -> coro<Result<String>>;
     auto json() -> coro<Result<rstd::json::Value>>;
@@ -50,7 +51,8 @@ class Response {
     static auto make(lifetchto::Transfer<lifetchto::http::ResponseMessage>,
                      lifetchto::http::ResponseMessage, lifetchto::http::ExecutionObserver, usize)
         -> Arc<Response>;
-    static auto collect_bytes(ResponseBody body, Option<usize> limit) -> coro<Result<Bytes>>;
+    static auto collect_bytes(ResponseBody body, usize limit, rstd::alloc::SharedAllocator allocator)
+        -> coro<Result<Bytes>>;
     static auto collect_text(ResponseBody body, Option<usize> limit) -> coro<Result<String>>;
     static auto collect_json(ResponseBody body, Option<usize> limit)
         -> coro<Result<rstd::json::Value>>;
@@ -88,6 +90,7 @@ public:
     auto trailers() const -> Result<Option<lihttpto::Headers>>;
     auto bytes() -> coro<Result<Bytes>>;
     auto bytes(usize) -> coro<Result<Bytes>>;
+    auto bytes(usize limit, rstd::alloc::SharedAllocator allocator) -> coro<Result<Bytes>>;
     auto text() -> coro<Result<String>>;
     auto text(usize) -> coro<Result<String>>;
     auto json() -> coro<Result<rstd::json::Value>>;

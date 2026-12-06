@@ -13,7 +13,7 @@ class Error {
     RSTD_ENUM(Error, (Transport, (lifetchto::Error cause;)),
               (Decode, (Box<rstd::dyn<rstd::error::Error>> cause;)),
               (InvalidOptions, (String message;)), (TooLarge, (usize limit;)), (Busy), (BodyTaken),
-              (Consumed), (Closed))
+              (Consumed), (Closed), (Allocation))
 public:
     template<class E>
     static auto decode(E cause) -> Error {
@@ -37,6 +37,7 @@ struct Impl<fmt::Display, ncrequest::Error> : ImplBase<ncrequest::Error> {
         if (e.is_TooLarge())
             return f.write_fmt(
                 fmt::Arguments::make("collection exceeds {} bytes", e.as_TooLarge().limit));
+        if (e.is_Allocation()) return f.write_str("could not allocate response body"_str);
         if (e.is_Busy()) return f.write_str("response body already has a reader"_str);
         if (e.is_BodyTaken()) return f.write_str("response body was already taken"_str);
         if (e.is_Consumed()) return f.write_str("response body was consumed"_str);

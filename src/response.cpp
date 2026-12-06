@@ -53,18 +53,21 @@ struct CollectionSource {
     Arc<BodyState> state;
     auto           next() { return read_chunk(state.clone()); }
 };
-auto collect_body(Arc<BodyState> state, usize limit) -> coro<Result<Bytes>> {
+auto collect_body(Arc<BodyState> state, usize limit, rstd::alloc::SharedAllocator allocator = {})
+    -> coro<Result<Bytes>> {
     if (state->busy.exchange(true)) co_return Err(Error::Busy());
     BodyReadGuard guard { state.clone(), true };
     if (state->started.exchange(true)) co_return Err(Error::Consumed());
     guard.complete = false;
     limit          = rstd::cmp::min(limit, state->limit);
-    auto result    = co_await lihttpto::collect_body(CollectionSource { state.clone() }, limit);
+    auto result    = co_await lihttpto::collect_body(CollectionSource { state.clone() }, limit,
+                                                    rstd::move(allocator));
     if (result.is_err()) {
         stop_body(state);
         (void)co_await state->transfer.control().wait();
         auto error = rstd::move(result).unwrap_err();
         if (error.is_Source()) co_return Err(rstd::move(error.as_Source().error));
+        if (error.is_Allocation()) co_return Err(Error::Allocation());
         co_return Err(Error::TooLarge(limit));
     }
     guard.complete = true;
@@ -97,7 +100,10 @@ auto ResponseBody::operator=(ResponseBody&& other) noexcept -> ResponseBody& {
 auto ResponseBody::next() -> coro<Result<Option<Bytes>>> { return read_body(state_.clone()); }
 auto ResponseBody::collect() -> coro<Result<Bytes>> { return collect(state_->limit); }
 auto ResponseBody::collect(usize limit) -> coro<Result<Bytes>> {
-    return collect_body(state_.clone(), limit);
+    return collect(limit, {});
+}
+auto ResponseBody::collect(usize limit, rstd::alloc::SharedAllocator allocator) -> coro<Result<Bytes>> {
+    return collect_body(state_.clone(), limit, rstd::move(allocator));
 }
 auto ResponseBody::text() -> coro<Result<String>> { return text(state_->limit); }
 auto ResponseBody::text(usize limit) -> coro<Result<String>> {
@@ -156,8 +162,9 @@ auto Response::trailers() const -> Result<Option<lihttpto::Headers>> {
     if (body->is_none()) return Err(Error::BodyTaken());
     return (**body).trailers();
 }
-auto Response::collect_bytes(ResponseBody body, Option<usize> limit) -> coro<Result<Bytes>> {
-    co_return co_await (limit.is_some() ? body.collect(*limit) : body.collect());
+auto Response::collect_bytes(ResponseBody body, usize limit, rstd::alloc::SharedAllocator allocator)
+    -> coro<Result<Bytes>> {
+    co_return co_await body.collect(limit, rstd::move(allocator));
 }
 auto Response::collect_text(ResponseBody body, Option<usize> limit) -> coro<Result<String>> {
     co_return co_await (limit.is_some() ? body.text(*limit) : body.text());
@@ -172,14 +179,15 @@ auto body_error_json(Error error) -> coro<Result<rstd::json::Value>> {
     co_return Err(rstd::move(error));
 }
 auto Response::bytes() -> coro<Result<Bytes>> {
-    auto body = take_body();
-    if (body.is_err()) return body_error_bytes(rstd::move(body).unwrap_err());
-    return collect_bytes(rstd::move(body).unwrap(), None());
+    return bytes(usize::MAX, {});
 }
 auto Response::bytes(usize limit) -> coro<Result<Bytes>> {
+    return bytes(limit, {});
+}
+auto Response::bytes(usize limit, rstd::alloc::SharedAllocator allocator) -> coro<Result<Bytes>> {
     auto body = take_body();
     if (body.is_err()) return body_error_bytes(rstd::move(body).unwrap_err());
-    return collect_bytes(rstd::move(body).unwrap(), Some(limit));
+    return collect_bytes(rstd::move(body).unwrap(), limit, rstd::move(allocator));
 }
 auto Response::text() -> coro<Result<String>> {
     auto body = take_body();
