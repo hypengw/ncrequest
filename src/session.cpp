@@ -100,6 +100,7 @@ auto Session::cache_capabilities() const -> http::CacheCapabilities {
     return state_->client.cache_capabilities();
 }
 auto Session::resources() const -> lifetchto::ResourceContext { return state_->client.resources(); }
+auto Session::buffer_allocator() const -> SharedAllocator { return state_->buffer_allocator.clone(); }
 auto Session::websocket_backend() const -> Option<Arc<rstd::dyn<WebSocketBackend>>> {
     return state_->websocket.clone();
 }

@@ -14,7 +14,7 @@ struct RequestOptions {
 struct SessionOptions {
     lifetchto::http::ClientConfig http;
     ResponseOptions               response;
-    // Native HTTP receive buffers and collected response bodies.
+    // Native HTTP and WebSocket buffers, including collected response bodies.
     rstd::alloc::SharedAllocator  buffer_allocator;
 };
 } // namespace ncrequest

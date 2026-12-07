@@ -223,7 +223,8 @@ auto connect_native_websocket(Arc<Session> session, DuplexRequest target, lihttp
     auto prepared = WebSocketDriver::prepare(NativeWebSocketWire { native_wire.clone() },
                                              liwebsocketo::Role::Client,
                                              protocol_options,
-                                             rstd::move(validated).unwrap());
+                                             rstd::move(validated).unwrap(),
+                                             session->buffer_allocator());
     if (prepared.is_err()) {
         auto report = co_await control.close();
         co_return Err(

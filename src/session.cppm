@@ -62,6 +62,7 @@ public:
     auto capabilities() const -> lifetchto::http::BackendCapabilities;
     auto cache_capabilities() const -> lifetchto::http::CacheCapabilities;
     auto resources() const -> lifetchto::ResourceContext;
+    auto buffer_allocator() const -> rstd::alloc::SharedAllocator;
     void request_close() const;
     auto close() const -> coro<lifetchto::CleanupReport>;
     auto take_close_errors() const -> Vec<lifetchto::Error>;
