@@ -5,14 +5,17 @@ using namespace rstd::literals;
 namespace ncrequest
 {
 namespace http = lifetchto::http;
+using rstd::alloc::SharedAllocator;
 struct SessionState {
     Option<Arc<lifetchto::Engine>>           engine;
     http::Client                             client;
     ResponseOptions                          response;
+    SharedAllocator                          buffer_allocator;
     Option<Arc<rstd::dyn<WebSocketBackend>>> websocket;
     SessionState(Option<Arc<lifetchto::Engine>> engine, http::Client client,
-                 ResponseOptions response)
-        : engine(rstd::move(engine)), client(rstd::move(client)), response(response) {}
+                 ResponseOptions response, SharedAllocator buffer_allocator)
+        : engine(rstd::move(engine)), client(rstd::move(client)), response(response),
+          buffer_allocator(rstd::move(buffer_allocator)) {}
 };
 struct PendingFields {
     Option<lifetchto::Transfer<http::ResponseMessage>> transfer;
@@ -24,12 +27,14 @@ struct PendingState {
     lifetchto::TransferControl       control;
     http::ExecutionObserver          observer;
     usize                            limit;
+    SharedAllocator                  buffer_allocator;
     rstd::sync::Mutex<PendingFields> fields;
     PendingState(lifetchto::Transfer<http::ResponseMessage> transfer,
-                 http::ExecutionObserver observer, usize limit)
+                 http::ExecutionObserver observer, usize limit, SharedAllocator buffer_allocator)
         : control(transfer.control()),
           observer(rstd::move(observer)),
           limit(limit),
+          buffer_allocator(rstd::move(buffer_allocator)),
           fields(PendingFields(rstd::move(transfer))) {}
 };
 struct PendingReadGuard {
@@ -74,7 +79,8 @@ auto PendingResponse::receive(Arc<PendingState> state) -> coro<Result<Arc<Respon
     co_return Ok(Response::make(rstd::move(transfer),
                                 rstd::move(received).unwrap(),
                                 state->observer.clone(),
-                                state->limit));
+                                state->limit,
+                                state->buffer_allocator.clone()));
 }
 auto PendingResponse::response() const -> coro<Result<Arc<Response>>> {
     return receive(state_.clone());
@@ -126,25 +132,29 @@ auto Session::make(rstd::async::RuntimeHandle runtime, http::TransportOptions tr
     auto made = lifetchto::Engine::make(rstd::move(runtime));
     if (made.is_err()) return Err(Error::Transport(rstd::move(made).unwrap_err()));
     auto engine  = Arc<lifetchto::Engine>::make(rstd::move(made).unwrap());
-    auto backend = http::NativeBackend::make(engine->resources(), rstd::move(transport));
+    auto backend = http::NativeBackend::make(engine->resources(), rstd::move(transport),
+                                             options.buffer_allocator.clone());
     if (backend.is_err()) return Err(Error::Transport(rstd::move(backend).unwrap_err()));
     auto client = http::Client::make(
         engine->handle(), http::BackendBinding::Owned(backend->backend()), options.http.clone());
     if (client.is_err()) return Err(Error::Transport(rstd::move(client).unwrap_err()));
     auto state = Arc<SessionState>::make(
-        Some(rstd::move(engine)), rstd::move(client).unwrap(), options.response);
+        Some(rstd::move(engine)), rstd::move(client).unwrap(), options.response,
+        options.buffer_allocator.clone());
     return Ok(Arc<Session>::make(ConstructionKey {}, rstd::move(state)));
 }
-auto Session::from_client(http::Client client, ResponseOptions options) -> Result<Arc<Session>> {
+auto Session::from_client(http::Client client, ResponseOptions options, SharedAllocator buffer_allocator)
+    -> Result<Arc<Session>> {
     auto state =
-        Arc<SessionState>::make(None<Arc<lifetchto::Engine>>(), rstd::move(client), options);
+        Arc<SessionState>::make(None<Arc<lifetchto::Engine>>(), rstd::move(client), options,
+                                rstd::move(buffer_allocator));
     return Ok(Arc<Session>::make(ConstructionKey {}, rstd::move(state)));
 }
 auto Session::from_http_backend(lifetchto::EngineHandle engine, const http::BackendBinding& backend,
                                 const SessionOptions& options) -> Result<Arc<Session>> {
     auto client = http::Client::make(rstd::move(engine), backend.clone(), options.http.clone());
     if (client.is_err()) return Err(Error::Transport(rstd::move(client).unwrap_err()));
-    return from_client(rstd::move(client).unwrap(), options.response);
+    return from_client(rstd::move(client).unwrap(), options.response, options.buffer_allocator.clone());
 }
 auto Session::from_backend(lifetchto::EngineHandle engine, const BackendBinding& backend,
                            const SessionOptions& options) -> Result<Arc<Session>> {
@@ -185,7 +195,8 @@ auto Session::send(Request request, Option<Arc<RequestControl>> control) const -
     auto transfer = rstd::move(accepted).unwrap();
     if (control.is_some()) (*control)->bind(transfer.control());
     return Ok(PendingResponse(
-        Arc<PendingState>::make(rstd::move(transfer), rstd::move(observer), limit)));
+        Arc<PendingState>::make(rstd::move(transfer), rstd::move(observer), limit,
+                                 state_->buffer_allocator.clone())));
 }
 auto Session::get(Request request, Option<Arc<RequestControl>> control) const -> Submission {
     request.set_method(lihttpto::Method::parse(method::get).unwrap());

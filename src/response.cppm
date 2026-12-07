@@ -49,9 +49,11 @@ class Response {
     lifetchto::TransferControl              completion_;
     rstd::sync::Mutex<Option<ResponseBody>> body_;
     static auto make(lifetchto::Transfer<lifetchto::http::ResponseMessage>,
-                     lifetchto::http::ResponseMessage, lifetchto::http::ExecutionObserver, usize)
+                     lifetchto::http::ResponseMessage, lifetchto::http::ExecutionObserver, usize,
+                     rstd::alloc::SharedAllocator)
         -> Arc<Response>;
-    static auto collect_bytes(ResponseBody body, usize limit, rstd::alloc::SharedAllocator allocator)
+    static auto collect_bytes(ResponseBody body, usize limit,
+                              Option<rstd::alloc::SharedAllocator> allocator)
         -> coro<Result<Bytes>>;
     static auto collect_text(ResponseBody body, Option<usize> limit) -> coro<Result<String>>;
     static auto collect_json(ResponseBody body, Option<usize> limit)

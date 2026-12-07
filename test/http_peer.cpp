@@ -15,6 +15,29 @@ auto port(const char* name = "LIFETCHTO_PEER_PORT") -> u16 { return u16(::atoi(:
 auto peer_request(ref<str> path) -> Request {
     return Request::from_url(rstd::format("http://127.0.0.1:{}{}", port(), path).as_str()).unwrap();
 }
+auto serve_allocator_bodies(rstd::net::TcpListener listener, usize large_size) -> coro<empty> {
+    Vec<u8> block;
+    block.resize(usize(65536), u8('x'));
+    const auto chunk = Bytes::from_vec(rstd::move(block));
+    for (auto size : array<usize, 2> { usize(5), large_size }) {
+        auto accepted = (co_await listener.accept()).unwrap();
+        auto stream = rstd::move(rstd::get<0>(accepted));
+        auto request = co_await stream.recv();
+        EXPECT_TRUE(request.is_ok() && ! request->is_empty());
+        auto head = rstd::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", size);
+        EXPECT_TRUE((co_await stream.send_all(Bytes::copy_from_slice(head.as_str().as_bytes()))).is_ok());
+        while (size != usize()) {
+            const auto count = rstd::cmp::min(size, chunk.len());
+            auto sent = co_await stream.send_all(chunk.slice(usize(), count));
+            EXPECT_TRUE(sent.is_ok());
+            if (sent.is_err()) break;
+            size -= count;
+        }
+        (void)co_await rstd::move(stream).close();
+    }
+    (void)co_await rstd::move(listener).close();
+    co_return empty {};
+}
 struct UploadCounts {
     usize pulls {}, releases {}, finished {};
 };
@@ -51,6 +74,40 @@ struct Impl<lifetchto::UploadFactory, PeerFactory> : ImplBase<PeerFactory> {
     auto release(lifetchto::ReleaseContext c) const { return this->self().release(c); }
 };
 } // namespace rstd
+TEST(http, NativeBuffersAndLargeCollectionUseSessionAllocator) {
+    auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
+    runtime.block_on_with([&]() -> coro<empty> {
+        using namespace rstd::alloc;
+        constexpr usize length(9 * 1024 * 1024);
+        auto listener = rstd::net::TcpListener::bind(rstd::net::SocketAddr::ipv4_loopback(u16())).unwrap();
+        auto url = rstd::format("http://127.0.0.1:{}/body", listener.local_addr().unwrap().port());
+        auto server = runtime.spawn(serve_allocator_bodies(rstd::move(listener), length));
+        auto tracker = SharedTrackingAllocator<VirtualMemoryAllocator>::make(VirtualMemoryAllocator {});
+        SessionOptions options;
+        options.response.collect_bytes = usize::MAX;
+        options.buffer_allocator = SharedAllocator::make(tracker.clone());
+        auto session = Session::make(runtime.handle(), {}, options).unwrap();
+
+        auto first = (co_await response(*session, Request::from_url(url.as_str()).unwrap())).unwrap();
+        auto body = first->take_body().unwrap();
+        auto part = (co_await body.next()).unwrap().unwrap();
+        EXPECT_TRUE(tracker.snapshot().live_bytes >= u64(part.len().to_primitive()));
+        while ((co_await body.next()).unwrap()) {}
+
+        auto second = (co_await response(*session, Request::from_url(url.as_str()).unwrap())).unwrap();
+        auto bytes = (co_await second->bytes()).unwrap();
+        EXPECT_EQ(bytes.len(), length);
+        EXPECT_EQ(bytes.as_slice()[length - usize(1)], u8('x'));
+        EXPECT_TRUE((co_await session->close()).is_ok());
+        EXPECT_TRUE((co_await rstd::move(server)).is_ok());
+        EXPECT_TRUE(tracker.snapshot().live_bytes >= u64(length.to_primitive()));
+        bytes = {};
+        EXPECT_TRUE(tracker.snapshot().live_bytes >= u64(part.len().to_primitive()));
+        part = {};
+        EXPECT_EQ(tracker.snapshot().live_bytes, u64());
+        co_return empty {};
+    });
+}
 TEST(http, LocalHttpStreamsHeadersAndTransferredBody) {
     if (! ::getenv("LIFETCHTO_PEER_PORT")) GTEST_SKIP();
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
@@ -236,6 +293,10 @@ TEST(http, LocalHttpsAndUnixRouteUseLogicalIdentity) {
     if (! ::getenv("LIFETCHTO_PEER_PORT")) GTEST_SKIP();
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     auto task    = [&]() -> coro<empty> {
+        using namespace rstd::alloc;
+        auto tracker = SharedTrackingAllocator<VirtualMemoryAllocator>::make(VirtualMemoryAllocator {});
+        SessionOptions options;
+        options.buffer_allocator = SharedAllocator::make(tracker.clone());
         h::TransportOptions transport;
 #if LITO_FEAT_NATIVE_TLS
         auto pem =
@@ -245,7 +306,7 @@ TEST(http, LocalHttpsAndUnixRouteUseLogicalIdentity) {
         trust.ca_pem.push(Bytes::copy_from_slice(pem.as_slice()));
         transport.tls = Some(h::TlsProfile::make(rstd::move(trust)).unwrap());
 #endif
-        auto session = Session::make(runtime.handle(), rstd::move(transport)).unwrap();
+        auto session = Session::make(runtime.handle(), rstd::move(transport), options).unwrap();
 #if LITO_FEAT_NATIVE_TLS
         auto tls =
             Request::from_url(
@@ -269,6 +330,8 @@ TEST(http, LocalHttpsAndUnixRouteUseLogicalIdentity) {
         auto unix_value = (co_await response(*session, rstd::move(unix_request))).unwrap();
         EXPECT_EQ((co_await unix_value->text()).unwrap().as_str(), "hello"_str);
         EXPECT_TRUE((co_await session->close()).is_ok());
+        EXPECT_TRUE(tracker.upstream_statistics().allocation_calls > usize());
+        EXPECT_EQ(tracker.snapshot().live_bytes, u64());
         co_return empty {};
     };
     runtime.block_on(task());

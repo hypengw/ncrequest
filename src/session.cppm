@@ -40,7 +40,9 @@ public:
     ~Session();
     static auto make(rstd::async::RuntimeHandle, lifetchto::http::TransportOptions = {},
                      const SessionOptions& = {}) -> Result<Arc<Session>>;
-    static auto from_client(lifetchto::http::Client, ResponseOptions = {}) -> Result<Arc<Session>>;
+    static auto from_client(lifetchto::http::Client, ResponseOptions = {},
+                            rstd::alloc::SharedAllocator buffer_allocator = {})
+        -> Result<Arc<Session>>;
     static auto from_http_backend(lifetchto::EngineHandle, const lifetchto::http::BackendBinding&,
                                   const SessionOptions& = {}) -> Result<Arc<Session>>;
     static auto from_backend(lifetchto::EngineHandle, const BackendBinding&,

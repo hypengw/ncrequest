@@ -4,14 +4,17 @@ using namespace rstd::prelude;
 using namespace rstd::literals;
 namespace ncrequest
 {
+using rstd::alloc::SharedAllocator;
 struct BodyState {
     lifetchto::Transfer<lifetchto::http::ResponseMessage> transfer;
     lifetchto::http::ResponseBody                         body;
     usize                                                 limit;
+    SharedAllocator                                       buffer_allocator;
     rstd::sync::atomic::Atomic<bool>                      busy { false }, started { false };
     BodyState(lifetchto::Transfer<lifetchto::http::ResponseMessage> transfer,
-              lifetchto::http::ResponseBody body, usize limit)
-        : transfer(rstd::move(transfer)), body(rstd::move(body)), limit(limit) {}
+              lifetchto::http::ResponseBody body, usize limit, SharedAllocator buffer_allocator)
+        : transfer(rstd::move(transfer)), body(rstd::move(body)), limit(limit),
+          buffer_allocator(rstd::move(buffer_allocator)) {}
 };
 void stop_body(const Arc<BodyState>& state) {
     if (state) {
@@ -53,7 +56,7 @@ struct CollectionSource {
     Arc<BodyState> state;
     auto           next() { return read_chunk(state.clone()); }
 };
-auto collect_body(Arc<BodyState> state, usize limit, rstd::alloc::SharedAllocator allocator = {})
+auto collect_body(Arc<BodyState> state, usize limit, SharedAllocator allocator)
     -> coro<Result<Bytes>> {
     if (state->busy.exchange(true)) co_return Err(Error::Busy());
     BodyReadGuard guard { state.clone(), true };
@@ -74,14 +77,16 @@ auto collect_body(Arc<BodyState> state, usize limit, rstd::alloc::SharedAllocato
     co_return Ok(rstd::move(result).unwrap());
 }
 auto text_body(Arc<BodyState> state, usize limit) -> coro<Result<String>> {
-    auto result = co_await collect_body(rstd::move(state), limit);
+    auto allocator = state->buffer_allocator.clone();
+    auto result = co_await collect_body(rstd::move(state), limit, rstd::move(allocator));
     if (result.is_err()) co_return Err(rstd::move(result).unwrap_err());
     auto text = rstd::str_::from_utf8(result->as_slice());
     if (text.is_err()) co_return Err(Error::decode(rstd::move(text).unwrap_err()));
     co_return Ok(String::make(*text));
 }
 auto json_body(Arc<BodyState> state, usize limit) -> coro<Result<rstd::json::Value>> {
-    auto result = co_await collect_body(rstd::move(state), limit);
+    auto allocator = state->buffer_allocator.clone();
+    auto result = co_await collect_body(rstd::move(state), limit, rstd::move(allocator));
     if (result.is_err()) co_return Err(rstd::move(result).unwrap_err());
     auto value = rstd::json::from_slice(result->as_slice());
     if (value.is_err()) co_return Err(Error::decode(rstd::move(value).unwrap_err()));
@@ -100,9 +105,9 @@ auto ResponseBody::operator=(ResponseBody&& other) noexcept -> ResponseBody& {
 auto ResponseBody::next() -> coro<Result<Option<Bytes>>> { return read_body(state_.clone()); }
 auto ResponseBody::collect() -> coro<Result<Bytes>> { return collect(state_->limit); }
 auto ResponseBody::collect(usize limit) -> coro<Result<Bytes>> {
-    return collect(limit, {});
+    return collect(limit, state_->buffer_allocator.clone());
 }
-auto ResponseBody::collect(usize limit, rstd::alloc::SharedAllocator allocator) -> coro<Result<Bytes>> {
+auto ResponseBody::collect(usize limit, SharedAllocator allocator) -> coro<Result<Bytes>> {
     return collect_body(state_.clone(), limit, rstd::move(allocator));
 }
 auto ResponseBody::text() -> coro<Result<String>> { return text(state_->limit); }
@@ -140,10 +145,11 @@ Response::Response(ConstructionKey, lihttpto::ResponseHead head, lihttpto::Reque
       body_(Some(rstd::move(body))) {}
 auto Response::make(lifetchto::Transfer<lifetchto::http::ResponseMessage> transfer,
                     lifetchto::http::ResponseMessage                      message,
-                    lifetchto::http::ExecutionObserver execution, usize limit) -> Arc<Response> {
+                    lifetchto::http::ExecutionObserver execution, usize limit,
+                    SharedAllocator buffer_allocator) -> Arc<Response> {
     auto facts = execution.snapshot();
-    auto body =
-        ResponseBody(Arc<BodyState>::make(rstd::move(transfer), rstd::move(message.body), limit));
+    auto body = ResponseBody(Arc<BodyState>::make(
+        rstd::move(transfer), rstd::move(message.body), limit, rstd::move(buffer_allocator)));
     return Arc<Response>::make(ConstructionKey {},
                                rstd::move(message.head),
                                facts.request.take().unwrap(),
@@ -162,9 +168,9 @@ auto Response::trailers() const -> Result<Option<lihttpto::Headers>> {
     if (body->is_none()) return Err(Error::BodyTaken());
     return (**body).trailers();
 }
-auto Response::collect_bytes(ResponseBody body, usize limit, rstd::alloc::SharedAllocator allocator)
+auto Response::collect_bytes(ResponseBody body, usize limit, Option<SharedAllocator> allocator)
     -> coro<Result<Bytes>> {
-    co_return co_await body.collect(limit, rstd::move(allocator));
+    co_return co_await (allocator ? body.collect(limit, allocator.take().unwrap()) : body.collect(limit));
 }
 auto Response::collect_text(ResponseBody body, Option<usize> limit) -> coro<Result<String>> {
     co_return co_await (limit.is_some() ? body.text(*limit) : body.text());
@@ -179,15 +185,17 @@ auto body_error_json(Error error) -> coro<Result<rstd::json::Value>> {
     co_return Err(rstd::move(error));
 }
 auto Response::bytes() -> coro<Result<Bytes>> {
-    return bytes(usize::MAX, {});
+    return bytes(usize::MAX);
 }
 auto Response::bytes(usize limit) -> coro<Result<Bytes>> {
-    return bytes(limit, {});
-}
-auto Response::bytes(usize limit, rstd::alloc::SharedAllocator allocator) -> coro<Result<Bytes>> {
     auto body = take_body();
     if (body.is_err()) return body_error_bytes(rstd::move(body).unwrap_err());
-    return collect_bytes(rstd::move(body).unwrap(), limit, rstd::move(allocator));
+    return collect_bytes(rstd::move(body).unwrap(), limit, None());
+}
+auto Response::bytes(usize limit, SharedAllocator allocator) -> coro<Result<Bytes>> {
+    auto body = take_body();
+    if (body.is_err()) return body_error_bytes(rstd::move(body).unwrap_err());
+    return collect_bytes(rstd::move(body).unwrap(), limit, Some(rstd::move(allocator)));
 }
 auto Response::text() -> coro<Result<String>> {
     auto body = take_body();
