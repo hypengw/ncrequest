@@ -86,6 +86,6 @@ public:
     auto shutdown() const -> coro<lifetchto::CleanupReport>;
     auto failure() const -> Option<WebSocketStatus>;
     auto take_error() const -> Option<WebSocketError>;
-    auto take_cleanup_errors() -> Vec<lifetchto::Error>;
+    auto take_cleanup_errors() const -> Vec<lifetchto::Error>;
 };
 } // namespace ncrequest

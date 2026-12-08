@@ -9,7 +9,7 @@ struct NativeWebSocketWireState {
     UpgradeConnection                 wire;
     rstd::sync::Mutex<Vec<lf::Error>> failure { Vec<lf::Error> {} };
     explicit NativeWebSocketWireState(UpgradeConnection wire): wire(rstd::move(wire)) {}
-    void remember(lf::Error error) {
+    void remember(lf::Error error) const {
         auto f = failure.lock().unwrap();
         f->push(rstd::move(error));
     }
@@ -43,7 +43,7 @@ struct NativeWebSocketState {
     WebSocketDriver               driver;
     Arc<NativeWebSocketWireState> wire;
     lf::TransferControl           control;
-    Option<lf::ResourcePermit>    tasks;
+    rstd::sync::Mutex<Option<lf::ResourcePermit>> tasks { None<lf::ResourcePermit>() };
     rstd::sync::Mutex<empty>      access { empty {} };
     NativeWebSocketState(WebSocketDriver driver, Arc<NativeWebSocketWireState> wire,
                          lf::TransferControl control)
@@ -61,7 +61,9 @@ struct WebSocketOwner {
             return state->driver.shutdown();
         }();
         co_await rstd::move(waiting);
-        state->tasks  = None();
+        {
+            auto permit = state->tasks.lock().unwrap()->take();
+        }
         auto terminal = state->driver.terminal();
         auto report   = co_await (terminal == Some(liwebsocketo::WebSocketError::Closed)
                                       ? state->control.wait()
@@ -241,7 +243,7 @@ auto connect_native_websocket(Arc<Session> session, DuplexRequest target, lihttp
         co_return Err(WebSocketConnectFailure { .admission = Some(rstd::move(permit).unwrap_err()),
                                                 .report    = Some(co_await control.close()) });
     }
-    state->tasks  = Some(rstd::move(permit).unwrap());
+    *state->tasks.lock().unwrap() = Some(rstd::move(permit).unwrap());
     auto owner    = Arc<rstd::dyn<lf::ManagedResource>>::make(WebSocketOwner { state.clone() });
     auto attached = resources.attach(empty {}, owner.clone());
     if (attached.is_err()) {
@@ -322,14 +324,14 @@ struct WebSocketState {
     auto endpoint() const -> ref<rstd::dyn<WebSocketEndpoint>> {
         return connection.get().unwrap()->deref();
     }
-    void release_receive_budget() {
+    void release_receive_budget() const {
         if (endpoint()->completion().snapshot().phase != lf::TransferPhase::Released ||
             endpoint()->has_messages())
             return;
         auto f = fields.lock().unwrap();
         if (f->terminal.is_some()) f->receive_budget = None();
     }
-    void discard_received() {
+    void discard_received() const {
         Option<Arc<WebSocketReceiveState>> receiver;
         Option<WebSocketStatus>            error;
         {
@@ -353,7 +355,7 @@ struct WebSocketState {
         release_receive_budget();
     }
     // Backend terminal events can precede endpoint publication.
-    auto finish(WebSocketStatus error) -> bool {
+    auto finish(WebSocketStatus error) const -> bool {
         {
             auto f = fields.lock().unwrap();
             if (f->terminal.is_some()) return false;
@@ -379,18 +381,18 @@ struct WebSocketState {
         changed.notify();
         return true;
     }
-    void stop(WebSocketStatus error) {
+    void stop(WebSocketStatus error) const {
         bool cancel = error != WebSocketError::Closed;
         if (! finish(rstd::move(error))) return;
         if (cancel) endpoint()->cancel();
         release_receive_budget();
     }
-    void stop(WebSocketError::Code error) { stop(WebSocketError(error).status()); }
-    auto error(liwebsocketo::WebSocketError error) -> WebSocketStatus {
+    void stop(WebSocketError::Code error) const { stop(WebSocketError(error).status()); }
+    auto error(liwebsocketo::WebSocketError error) const -> WebSocketStatus {
         auto detail = endpoint()->failure();
         return detail.is_some() ? detail.take().unwrap() : WebSocketError(error).status();
     }
-    void cancel_send(const Arc<WebSocketSendState>& item) {
+    void cancel_send(const Arc<WebSocketSendState>& item) const {
         bool active = false;
         {
             auto f    = fields.lock().unwrap();
@@ -932,7 +934,7 @@ auto WebSocketConnection::take_error() const -> Option<WebSocketError> {
     if (f->errors.is_empty()) return None();
     return Some(f->errors.remove(usize()));
 }
-auto WebSocketConnection::take_cleanup_errors() -> Vec<lf::Error> {
+auto WebSocketConnection::take_cleanup_errors() const -> Vec<lf::Error> {
     return transfer_.take_cleanup_errors();
 }
 WebSocketConnection::MessageStream::MessageStream(Arc<WebSocketState> state)

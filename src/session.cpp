@@ -13,9 +13,13 @@ struct SessionState {
     SharedAllocator                          buffer_allocator;
     Option<Arc<rstd::dyn<WebSocketBackend>>> websocket;
     SessionState(Option<Arc<lifetchto::Engine>> engine, http::Client client,
-                 ResponseOptions response, SharedAllocator buffer_allocator)
-        : engine(rstd::move(engine)), client(rstd::move(client)), response(response),
-          buffer_allocator(rstd::move(buffer_allocator)) {}
+                 ResponseOptions response, SharedAllocator buffer_allocator,
+                 Option<Arc<rstd::dyn<WebSocketBackend>>> websocket = {})
+        : engine(rstd::move(engine)),
+          client(rstd::move(client)),
+          response(response),
+          buffer_allocator(rstd::move(buffer_allocator)),
+          websocket(rstd::move(websocket)) {}
 };
 struct PendingFields {
     Option<lifetchto::Transfer<http::ResponseMessage>> transfer;
@@ -153,9 +157,7 @@ auto Session::from_client(http::Client client, ResponseOptions options, SharedAl
 }
 auto Session::from_http_backend(lifetchto::EngineHandle engine, const http::BackendBinding& backend,
                                 const SessionOptions& options) -> Result<Arc<Session>> {
-    auto client = http::Client::make(rstd::move(engine), backend.clone(), options.http.clone());
-    if (client.is_err()) return Err(Error::Transport(rstd::move(client).unwrap_err()));
-    return from_client(rstd::move(client).unwrap(), options.response, options.buffer_allocator.clone());
+    return make_from_backend(rstd::move(engine), backend.clone(), options, None());
 }
 auto Session::from_backend(lifetchto::EngineHandle engine, const BackendBinding& backend,
                            const SessionOptions& options) -> Result<Arc<Session>> {
@@ -163,9 +165,20 @@ auto Session::from_backend(lifetchto::EngineHandle engine, const BackendBinding&
     if (websocket.is_some() && ! *websocket)
         return Err(
             Error::Transport(lifetchto::Error::InvalidOptions("null WebSocket backend"_Str)));
-    auto made = from_http_backend(rstd::move(engine), backend.http(), options);
-    if (made.is_ok()) (*made)->state_->websocket = rstd::move(websocket);
-    return made;
+    return make_from_backend(rstd::move(engine), backend.http(), options, rstd::move(websocket));
+}
+auto Session::make_from_backend(lifetchto::EngineHandle engine, http::BackendBinding backend,
+                                const SessionOptions&                    options,
+                                Option<Arc<rstd::dyn<WebSocketBackend>>> websocket)
+    -> Result<Arc<Session>> {
+    auto client = http::Client::make(rstd::move(engine), rstd::move(backend), options.http.clone());
+    if (client.is_err()) return Err(Error::Transport(rstd::move(client).unwrap_err()));
+    auto state = Arc<SessionState>::make(None<Arc<lifetchto::Engine>>(),
+                                         rstd::move(client).unwrap(),
+                                         options.response,
+                                         options.buffer_allocator.clone(),
+                                         rstd::move(websocket));
+    return Ok(Arc<Session>::make(ConstructionKey {}, rstd::move(state)));
 }
 auto Session::send(Request request, Option<Arc<RequestControl>> control) const -> Submission {
     if (control.is_some()) {

@@ -158,7 +158,7 @@ auto Response::make(lifetchto::Transfer<lifetchto::http::ResponseMessage> transf
                                rstd::move(execution),
                                rstd::move(body));
 }
-auto Response::take_body() -> Result<ResponseBody> {
+auto Response::take_body() const -> Result<ResponseBody> {
     auto body = body_.lock().unwrap();
     if (body->is_none()) return Err(Error::BodyTaken());
     return Ok(body->take().unwrap());
@@ -184,35 +184,33 @@ auto body_error_text(Error error) -> coro<Result<String>> { co_return Err(rstd::
 auto body_error_json(Error error) -> coro<Result<rstd::json::Value>> {
     co_return Err(rstd::move(error));
 }
-auto Response::bytes() -> coro<Result<Bytes>> {
-    return bytes(usize::MAX);
-}
-auto Response::bytes(usize limit) -> coro<Result<Bytes>> {
+auto Response::bytes() const -> coro<Result<Bytes>> { return bytes(usize::MAX); }
+auto Response::bytes(usize limit) const -> coro<Result<Bytes>> {
     auto body = take_body();
     if (body.is_err()) return body_error_bytes(rstd::move(body).unwrap_err());
     return collect_bytes(rstd::move(body).unwrap(), limit, None());
 }
-auto Response::bytes(usize limit, SharedAllocator allocator) -> coro<Result<Bytes>> {
+auto Response::bytes(usize limit, SharedAllocator allocator) const -> coro<Result<Bytes>> {
     auto body = take_body();
     if (body.is_err()) return body_error_bytes(rstd::move(body).unwrap_err());
     return collect_bytes(rstd::move(body).unwrap(), limit, Some(rstd::move(allocator)));
 }
-auto Response::text() -> coro<Result<String>> {
+auto Response::text() const -> coro<Result<String>> {
     auto body = take_body();
     if (body.is_err()) return body_error_text(rstd::move(body).unwrap_err());
     return collect_text(rstd::move(body).unwrap(), None());
 }
-auto Response::text(usize limit) -> coro<Result<String>> {
+auto Response::text(usize limit) const -> coro<Result<String>> {
     auto body = take_body();
     if (body.is_err()) return body_error_text(rstd::move(body).unwrap_err());
     return collect_text(rstd::move(body).unwrap(), Some(limit));
 }
-auto Response::json() -> coro<Result<rstd::json::Value>> {
+auto Response::json() const -> coro<Result<rstd::json::Value>> {
     auto body = take_body();
     if (body.is_err()) return body_error_json(rstd::move(body).unwrap_err());
     return collect_json(rstd::move(body).unwrap(), None());
 }
-auto Response::json(usize limit) -> coro<Result<rstd::json::Value>> {
+auto Response::json(usize limit) const -> coro<Result<rstd::json::Value>> {
     auto body = take_body();
     if (body.is_err()) return body_error_json(rstd::move(body).unwrap_err());
     return collect_json(rstd::move(body).unwrap(), Some(limit));

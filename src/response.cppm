@@ -88,17 +88,17 @@ public:
     auto completion() const -> lifetchto::TransferControl { return completion_.clone(); }
     void cancel() const { completion_.cancel(); }
     auto close() const -> coro<Arc<lifetchto::TransferReport>> { return completion_.close(); }
-    auto take_body() -> Result<ResponseBody>;
+    auto take_body() const -> Result<ResponseBody>;
     auto trailers() const -> Result<Option<lihttpto::Headers>>;
-    auto bytes() -> coro<Result<Bytes>>;
-    auto bytes(usize) -> coro<Result<Bytes>>;
-    auto bytes(usize limit, rstd::alloc::SharedAllocator allocator) -> coro<Result<Bytes>>;
-    auto text() -> coro<Result<String>>;
-    auto text(usize) -> coro<Result<String>>;
-    auto json() -> coro<Result<rstd::json::Value>>;
-    auto json(usize) -> coro<Result<rstd::json::Value>>;
+    auto bytes() const -> coro<Result<Bytes>>;
+    auto bytes(usize) const -> coro<Result<Bytes>>;
+    auto bytes(usize limit, rstd::alloc::SharedAllocator allocator) const -> coro<Result<Bytes>>;
+    auto text() const -> coro<Result<String>>;
+    auto text(usize) const -> coro<Result<String>>;
+    auto json() const -> coro<Result<rstd::json::Value>>;
+    auto json(usize) const -> coro<Result<rstd::json::Value>>;
     template<lihttpto::BodySink Sink>
-    auto read_to_stream(Sink& sink)
+    auto read_to_stream(Sink& sink) const
         -> coro<rstd::Result<u64, lihttpto::BodyTransferError<Error, typename Sink::Error>>> {
         auto body = take_body();
         if (body.is_err())

@@ -13,7 +13,7 @@ struct CallbackState {
     rstd::sync::Mutex<CallbackFields> fields { CallbackFields {} };
     lf::Event                         changed;
     explicit CallbackState(WebSocketCallbacks callbacks): callbacks(rstd::move(callbacks)) {}
-    void invoke(client::Callback<void()> work) {
+    void invoke(client::Callback<void()> work) const {
         if (! work) return;
         {
             auto f = fields.lock().unwrap();
@@ -27,7 +27,7 @@ struct CallbackState {
         }
         changed.notify();
     }
-    void connected() {
+    void connected() const {
         {
             auto f = fields.lock().unwrap();
             if (f->ended || f->stopped) return;
@@ -35,19 +35,19 @@ struct CallbackState {
         }
         invoke(callbacks.connected.clone());
     }
-    void message(liwebsocketo::Message value) {
+    void message(liwebsocketo::Message value) const {
         if (callbacks.message)
             invoke([callback = callbacks.message.clone(), value = rstd::move(value)]() mutable {
                 callback(rstd::move(value));
             });
     }
-    void error(WebSocketStatus value) {
+    void error(WebSocketStatus value) const {
         if (callbacks.error)
             invoke([callback = callbacks.error.clone(), value = rstd::move(value)]() mutable {
                 callback(rstd::move(value));
             });
     }
-    void disconnected() {
+    void disconnected() const {
         {
             auto f = fields.lock().unwrap();
             if (f->ended) return;
@@ -56,7 +56,7 @@ struct CallbackState {
         }
         invoke(callbacks.disconnected.clone());
     }
-    void stop() {
+    void stop() const {
         auto f       = fields.lock().unwrap();
         f->stopped   = true;
         f->connected = false;

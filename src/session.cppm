@@ -33,6 +33,9 @@ using Submission = rstd::Result<PendingResponse, lifetchto::Rejected<Request>>;
 class Session {
     struct ConstructionKey {};
     Arc<SessionState> state_;
+    static auto make_from_backend(lifetchto::EngineHandle, lifetchto::http::BackendBinding,
+                                  const SessionOptions&, Option<Arc<rstd::dyn<WebSocketBackend>>>)
+        -> Result<Arc<Session>>;
 
 public:
     Session(ConstructionKey, Arc<SessionState> state);

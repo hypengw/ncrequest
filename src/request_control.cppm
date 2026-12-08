@@ -12,7 +12,7 @@ class RequestControl {
         Option<lifetchto::TransferControl> transfer;
     };
     rstd::sync::Mutex<Fields> fields_ { Fields {} };
-    auto                      claim() -> lifetchto::Result<empty> {
+    auto                      claim() const -> lifetchto::Result<empty> {
         auto f = fields_.lock().unwrap();
         if (f->claimed)
             return Err(lifetchto::Error::InvalidOptions(
@@ -21,7 +21,7 @@ class RequestControl {
         if (f->canceled) return Err(lifetchto::Error::Canceled());
         return Ok(empty {});
     }
-    void bind(lifetchto::TransferControl transfer) {
+    void bind(lifetchto::TransferControl transfer) const {
         auto f = fields_.lock().unwrap();
         if (f->canceled) transfer.cancel();
         f->transfer = Some(rstd::move(transfer));
