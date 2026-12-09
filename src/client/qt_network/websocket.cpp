@@ -36,6 +36,7 @@ struct WsFields {
     Option<WsSend>                                                   sending;
     Option<CompletionHandle<WebSocketResult<empty>>>                 closing;
     Bytes                                                            close_payload;
+    Option<lf::ResourcePermit>                                       native_buffer;
 };
 auto ws_error(WebSocketError error) -> lf::Error {
     if (error == WebSocketError::Timeout) return lf::Error::Timeout();
@@ -53,7 +54,6 @@ struct WsState {
     WebSocketBackendEvents      events;
     usize                       window;
     lf::Instant                 handshake_deadline;
-    Option<lf::ResourcePermit>  native_buffer;
     rstd::sync::Mutex<WsFields> fields { WsFields {} };
     lf::Event                   changed;
     Dispatch                    dispatch;
@@ -68,11 +68,11 @@ struct WsState {
                                                            : options.limits.frame_bytes),
           handshake_deadline(lf::Instant::now() + options.upgrade.handshake_timeout),
           dispatch(rstd::move(dispatch)) {}
-    void notify() {
+    void notify() const {
         changed.notify();
         dispatch.notify();
     }
-    void finish_locked(WsFields& f, WebSocketError error, Option<lf::Error> cause = {}) {
+    static void finish_locked(WsFields& f, WebSocketError error, Option<lf::Error> cause = {}) {
         if (f.terminal.is_some()) return;
         f.terminal = Some(error);
         if (cause.is_some()) f.cause = rstd::move(cause);
@@ -95,14 +95,14 @@ struct WsState {
             f.bytes = usize();
         }
     }
-    void fail(WebSocketError error, Option<lf::Error> cause = {}) {
+    void fail(WebSocketError error, Option<lf::Error> cause = {}) const {
         {
             auto f = fields.lock().unwrap();
             finish_locked(*f, error, rstd::move(cause));
         }
         notify();
     }
-    void complete() {
+    void complete() const {
         {
             auto f  = fields.lock().unwrap();
             f->done = true;
@@ -127,7 +127,7 @@ struct WsState {
         if (f->cause.is_none()) return None();
         return Some(ncrequest::WebSocketError(*status).with_cause(f->cause.take().unwrap()));
     }
-    void receive(liwebsocketo::Message message) {
+    void receive(liwebsocketo::Message message) const {
         bool callback = false;
         {
             auto f = fields.lock().unwrap();
@@ -202,7 +202,6 @@ struct WebSocketServiceState {
     h::TlsVerification                 verification;
     Dispatch                           dispatch;
     rstd::sync::Mutex<WsServiceFields> fields { WsServiceFields {} };
-    Vec<Box<WsActive>>                 active;
     WebSocketServiceState(QSslConfiguration ssl, QNetworkProxy proxy,
                           h::TlsVerification verification, Dispatch dispatch)
         : ssl(rstd::move(ssl)),
@@ -263,7 +262,7 @@ struct WsDriver {
         if (permit.is_err())
             co_return lf::ProtocolCompletion { Err(rstd::move(permit).unwrap_err()),
                                                lf::RemoteOutcome::NotDispatched };
-        state->native_buffer = Some(rstd::move(permit).unwrap());
+        state->fields.lock().unwrap()->native_buffer = Some(rstd::move(permit).unwrap());
         bool queued          = false;
         {
             auto f = service->fields.lock().unwrap();
@@ -316,7 +315,7 @@ struct WsDriver {
             if (state->fields.lock().unwrap()->done) break;
             co_await rstd::move(event);
         }
-        state->native_buffer = None();
+        state->fields.lock().unwrap()->native_buffer = None();
         co_return Ok(empty {});
     }
 };
@@ -558,25 +557,34 @@ void WebSocketService::stop() const {
     }
     state_->dispatch.notify();
 }
-auto WebSocketService::empty() const -> bool { return state_->active.is_empty(); }
-void WebSocketService::dispose() {
-    stop();
+void dispose_queued(const Arc<WebSocketServiceState>& service) {
     Vec<Arc<WsState>> queued;
     {
-        auto f = state_->fields.lock().unwrap();
+        auto f = service->fields.lock().unwrap();
         queued = rstd::move(f->queued);
     }
     for (auto& state : queued) {
         state->fail(WebSocketError::Cancelled);
         state->complete();
     }
-    for (auto& active : state_->active) {
+}
+void WebSocketService::dispose_pending() const {
+    stop();
+    dispose_queued(state_);
+}
+WebSocketRouter::WebSocketRouter(const WebSocketService& service): state_(service.state_.clone()) {}
+WebSocketRouter::~WebSocketRouter() = default;
+auto WebSocketRouter::empty() const -> bool { return active_.is_empty(); }
+void WebSocketRouter::dispose() {
+    dispose_queued(state_);
+    for (auto& active : active_) {
         active->state->fail(WebSocketError::Cancelled);
         ws_dispose(*active);
     }
-    state_->active.clear();
+    active_.clear();
 }
-void ws_start(const Arc<WebSocketServiceState>& service, Arc<WsState> state, QObject* owner) {
+void ws_start(const WebSocketServiceState& service, Arc<WsState> state, QObject* owner,
+              Vec<Box<WsActive>>& active_sockets) {
     bool stopped = state->fields.lock().unwrap()->terminal.is_some();
     if (stopped) {
         state->complete();
@@ -594,8 +602,8 @@ void ws_start(const Arc<WebSocketServiceState>& service, Arc<WsState> state, QOb
     active->timer->start(int(
         rstd::min(lf::remaining(state->handshake_deadline).as_millis() + u64(1), u64(2147483647))
             .to_primitive()));
-    socket->setProxy(service->proxy);
-    socket->setSslConfiguration(service->ssl);
+    socket->setProxy(service.proxy);
+    socket->setSslConfiguration(service.ssl);
     // Qt 6.8 reads complete frames and handshake lines from the native buffer.
     socket->setReadBufferSize(qint64(state->window.to_primitive()));
     socket->setMaxAllowedIncomingFrameSize(state->options.limits.frame_bytes.to_primitive());
@@ -695,7 +703,7 @@ void ws_start(const Arc<WebSocketServiceState>& service, Arc<WsState> state, QOb
         }
         state->notify();
     });
-    if (service->verification == h::TlsVerification::ChainOnly)
+    if (service.verification == h::TlsVerification::ChainOnly)
         QObject::connect(
             socket, &QWebSocket::sslErrors, owner, [socket](const QList<QSslError>& errors) {
                 QList<QSslError> ignored;
@@ -724,7 +732,7 @@ void ws_start(const Arc<WebSocketServiceState>& service, Arc<WsState> state, QOb
         protocols.append(QString::fromUtf8(reinterpret_cast<const char*>(value.as_str().data()),
                                            qsizetype(value.len().to_primitive())));
     options.setSubprotocols(protocols);
-    service->active.push(rstd::move(active));
+    active_sockets.push(rstd::move(active));
     socket->open(request, options);
 }
 void ws_pump(WsActive& active) {
@@ -799,7 +807,7 @@ void ws_pump(WsActive& active) {
         if (f->sending.is_some()) (void)f->sending.take()->waiter.complete(Ok(empty {}));
     }
 }
-void WebSocketService::advance(QObject* owner, slice<usize> ids) {
+void WebSocketRouter::advance(QObject* owner, slice<usize> ids) {
     Vec<Arc<WsState>> queued;
     bool              closed;
     {
@@ -812,10 +820,10 @@ void WebSocketService::advance(QObject* owner, slice<usize> ids) {
             state->fail(WebSocketError::Cancelled);
             state->complete();
         } else
-            ws_start(state_, state.clone(), owner);
+            ws_start(*state_, state.clone(), owner, active_);
     }
-    for (usize i {}; i < state_->active.len();) {
-        auto& active = *state_->active[i];
+    for (usize i {}; i < active_.len();) {
+        auto& active = *active_[i];
         bool  ready  = closed;
         for (auto id : ids) ready = ready || id == active.state->dispatch.id();
         if (ready) {
@@ -823,7 +831,7 @@ void WebSocketService::advance(QObject* owner, slice<usize> ids) {
             ws_pump(active);
         }
         if (active.state->fields.lock().unwrap()->done)
-            state_->active.remove(i);
+            active_.remove(i);
         else
             ++i;
     }

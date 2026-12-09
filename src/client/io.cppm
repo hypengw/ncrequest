@@ -16,6 +16,9 @@ struct ExchangeFields {
     lihttpto::Headers              trailers;
     Option<lf::Error>              error;
     Option<lf::FailureReport>      failure;
+    Option<lf::ByteQueue>          outgoing, incoming;
+    Option<lf::TaskControl>        producer, progress;
+    Option<lf::ResourcePermit>     native_permit;
     bool                           failed {}, published {};
     bool                           demand {}, done {}, dispatched {}, stopped {};
     bool                           trailers_available { true };
@@ -24,19 +27,18 @@ struct Exchange {
     h::PreparedExchange               prepared;
     rstd::sync::Mutex<h::UploadBody>  upload;
     rstd::sync::Mutex<ExchangeFields> fields { ExchangeFields {} };
-    Option<lf::ByteQueue>             outgoing, incoming;
-    rstd::sync::atomic::Atomic<bool>  ready { false };
-    Option<lf::TaskControl>           producer, progress;
-    Option<lf::ResourcePermit>        native_permit;
     lf::Cancellation                  upload_stop;
     lf::Event                         changed;
-    mutable Callback<void()>          wake;
+    Callback<void()>                  wake;
     usize                             window, native_bytes;
-    Exchange(h::ExchangeInput input, usize window, usize head_limit)
+    Exchange(h::ExchangeInput input, usize window, usize head_limit, Callback<void()> wake = {})
         : prepared(rstd::move(input.prepared)),
           upload(rstd::move(input.body)),
+          wake(rstd::move(wake)),
           window(window),
           native_bytes(head_limit + window * usize(2)) {}
+    auto incoming() const -> lf::ByteQueue { return fields.lock().unwrap()->incoming->clone(); }
+    auto outgoing() const -> lf::ByteQueue { return fields.lock().unwrap()->outgoing->clone(); }
     void notify() const {
         changed.notify();
         if (wake) wake();
@@ -56,7 +58,7 @@ struct Exchange {
             published  = f->published;
             if (! published) f->error = Some(rstd::move(error));
         }
-        if (published) incoming->fail(rstd::move(error));
+        if (published) incoming().fail(rstd::move(error));
         stop_upload();
         notify();
     }
@@ -69,9 +71,11 @@ struct Exchange {
         fail(lf::stop_error(reason));
     }
     void complete() const {
+        Option<lf::ByteQueue> incoming;
         {
             auto f  = fields.lock().unwrap();
             f->done = true;
+            if (f->incoming.is_some()) incoming = Some(f->incoming->clone());
         }
         if (incoming.is_some()) incoming->finish();
         stop_upload();
@@ -86,6 +90,7 @@ struct UploadTask {
     Arc<Exchange> exchange;
     auto          run(lf::Cancellation) const -> coro<lf::Result<empty>> {
         auto                  stop = exchange->upload_stop.clone();
+        auto                  outgoing = exchange->outgoing();
         lihttpto::BodyEncoder validator(
             { lihttpto::BodyKind::UntilEof }, exchange->window, exchange->prepared.upload().length);
         for (;;) {
@@ -101,7 +106,7 @@ struct UploadTask {
                 continue;
             }
             if (validator.remaining() == Some(u64())) {
-                exchange->outgoing->finish();
+                outgoing.finish();
                 exchange->notify();
                 co_return Ok(empty {});
             }
@@ -122,7 +127,7 @@ struct UploadTask {
                     exchange->fail(h::protocol_error("upload ended before declared length"_Str));
                     co_return Ok(empty {});
                 }
-                exchange->outgoing->finish();
+                outgoing.finish();
                 exchange->notify();
                 co_return Ok(empty {});
             }
@@ -131,14 +136,14 @@ struct UploadTask {
                 exchange->fail(h::protocol_error("upload exceeds declared length"_Str));
                 co_return Ok(empty {});
             }
-            auto sent = co_await exchange->outgoing->send(rstd::move(checked).unwrap());
+            auto sent = co_await outgoing.send(rstd::move(checked).unwrap());
             exchange->notify();
             if (sent.is_err()) {
                 if (! stop.is_canceled()) exchange->fail(rstd::move(sent).unwrap_err());
                 co_return Ok(empty {});
             }
             if (validator.remaining() == Some(u64())) {
-                exchange->outgoing->finish();
+                outgoing.finish();
                 exchange->notify();
                 co_return Ok(empty {});
             }
@@ -153,21 +158,20 @@ auto begin_exchange(Arc<Exchange> exchange, lf::TransferContext context)
     auto permit = co_await context.resources().reserve(
         lf::ResourceAmount { .resources = usize(1), .bytes = exchange->native_bytes });
     if (permit.is_err()) co_return Err(rstd::move(permit).unwrap_err());
-    exchange->native_permit = Some(rstd::move(permit).unwrap());
-    auto incoming           = co_await lf::ByteQueue::make(context.resources(), exchange->window);
+    exchange->fields.lock().unwrap()->native_permit = Some(rstd::move(permit).unwrap());
+    auto incoming = co_await lf::ByteQueue::make(context.resources(), exchange->window);
     if (incoming.is_err()) co_return Err(rstd::move(incoming).unwrap_err());
-    exchange->incoming = Some(rstd::move(incoming).unwrap());
-    auto outgoing      = co_await lf::ByteQueue::make(context.resources(), exchange->window);
+    exchange->fields.lock().unwrap()->incoming = Some(rstd::move(incoming).unwrap());
+    auto outgoing = co_await lf::ByteQueue::make(context.resources(), exchange->window);
     if (outgoing.is_err()) co_return Err(rstd::move(outgoing).unwrap_err());
-    exchange->outgoing = Some(rstd::move(outgoing).unwrap());
-    exchange->ready.store(true);
     {
         auto f = exchange->fields.lock().unwrap();
+        f->outgoing = Some(rstd::move(outgoing).unwrap());
         if (f->error.is_some()) co_return Err(f->error.take().unwrap());
     }
     auto producer = context.resources().spawn(UploadTask { exchange.clone() });
     if (producer.is_err()) co_return Err(rstd::move(producer).unwrap_err().error);
-    exchange->producer = Some(rstd::move(producer).unwrap());
+    exchange->fields.lock().unwrap()->producer = Some(rstd::move(producer).unwrap());
     co_return Ok(empty {});
 }
 auto wait_native(Arc<Exchange> exchange) -> coro<lf::Result<empty>> {
@@ -179,7 +183,7 @@ auto wait_native(Arc<Exchange> exchange) -> coro<lf::Result<empty>> {
 }
 struct Source {
     Arc<Exchange> exchange;
-    auto          next() const { return exchange->incoming->next(); }
+    auto          next() const { return exchange->incoming().next(); }
     auto          trailers() const -> lf::Result<Option<lihttpto::Headers>> {
         auto f = exchange->fields.lock().unwrap();
         if (f->failed) return Err(lf::Error::Closed());
@@ -231,7 +235,7 @@ auto deliver(Arc<Exchange> exchange, lf::OutputSender<h::ResponseMessage> output
         if (head.is_some()) break;
         co_await rstd::move(event);
     }
-    if (pending_error.is_some()) exchange->incoming->fail(pending_error.take().unwrap());
+    if (pending_error.is_some()) exchange->incoming().fail(pending_error.take().unwrap());
     auto body = h::ResponseBody::from_source(
         Arc<rstd::dyn<h::ResponseSource>>::make(Source { exchange.clone() }));
     auto control   = body.completion();
@@ -243,16 +247,23 @@ auto deliver(Arc<Exchange> exchange, lf::OutputSender<h::ResponseMessage> output
 auto release_exchange(Arc<Exchange> exchange) -> coro<lf::Result<empty>> {
     exchange->stop();
     exchange->stop_upload();
-    if (exchange->producer.is_some()) (void)co_await exchange->producer->wait();
+    auto producer = exchange->fields.lock().unwrap()->producer.take();
+    if (producer.is_some()) (void)co_await producer->wait();
     if (exchange->fields.lock().unwrap()->dispatched) (void)co_await wait_native(exchange.clone());
     auto closed = [&] {
         auto body = exchange->upload.lock().unwrap();
         return body->close();
     }();
     auto result = co_await rstd::move(closed);
-    if (exchange->incoming.is_some()) exchange->incoming->release();
-    if (exchange->outgoing.is_some()) exchange->outgoing->release();
-    exchange->native_permit = None();
+    auto buffers = [&] {
+        auto f     = exchange->fields.lock().unwrap();
+        auto clone = [](const Option<lf::ByteQueue>& queue) {
+            return queue.is_some() ? Some(queue->clone()) : None<lf::ByteQueue>();
+        };
+        return rstd::make_tuple(clone(f->incoming), clone(f->outgoing), f->native_permit.take());
+    }();
+    if (auto& queue = buffers.get<0>(); queue.is_some()) queue->release();
+    if (auto& queue = buffers.get<1>(); queue.is_some()) queue->release();
     co_return rstd::move(result);
 }
 auto prepare_exchange(h::BackendIdentity identity, lihttpto::RequestParts parts,

@@ -180,8 +180,8 @@ TEST(TransportPeer, NativeTcpProfileIsAppliedBeforeHttp) {
 }
 #if LITO_FEAT_CURL
 struct SlowUpload {
-    bool sent {};
-    auto next() -> coro<lf::Result<Option<Bytes>>> {
+    mutable bool sent {};
+    auto         next() const -> coro<lf::Result<Option<Bytes>>> {
         if (rstd::exchange(sent, true)) co_return Ok(None());
         co_await rstd::async::sleep(lf::Duration::from_millis(u64(1400)));
         co_return Ok(Some(Bytes::copy_from_slice("abc"_str.as_bytes())));

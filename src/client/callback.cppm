@@ -40,7 +40,7 @@ public:
         return result;
     }
 
-    auto operator()(Args... args) -> R {
+    auto operator()(Args... args) const -> R {
         if (m_state.is_none()) rstd::panic { "empty client callback invoked" };
 
         auto state    = m_state->clone();

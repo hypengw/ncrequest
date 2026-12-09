@@ -22,9 +22,9 @@ struct Counts {
 };
 struct Source {
     Arc<rstd::sync::Mutex<Counts>> counts;
-    bool                           sent {};
+    mutable bool                   sent {};
     bool                           fail {};
-    auto                           next() -> coro<lf::Result<Option<Bytes>>> {
+    auto                           next() const -> coro<lf::Result<Option<Bytes>>> {
         ++counts->lock().unwrap()->pulls;
         if (fail) co_return Err(lf::Error::InvalidOptions("source failure"_Str));
         if (rstd::exchange(sent, true)) co_return Ok(None());

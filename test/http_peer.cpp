@@ -43,7 +43,7 @@ struct UploadCounts {
 };
 struct UnpulledSource {
     Arc<rstd::sync::Mutex<UploadCounts>> counts;
-    auto                                 next() -> coro<lf::Result<Option<Bytes>>> {
+    auto                                 next() const -> coro<lf::Result<Option<Bytes>>> {
         ++counts->lock().unwrap()->pulls;
         co_return Ok(Some(Bytes::copy_from_slice("abc"_str.as_bytes())));
     }

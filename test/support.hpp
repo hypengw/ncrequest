@@ -67,21 +67,28 @@ struct Source {
     }
 };
 struct DriverState {
+    rstd::sync::Mutex<h::UploadBody>          upload;
     rstd::sync::Mutex<Option<h::BodyControl>> body { None<h::BodyControl>() };
+    explicit DriverState(h::UploadBody upload): upload(rstd::move(upload)) {}
 };
 struct Driver {
-    h::ExchangeInput input;
-    Script           script;
-    Arc<DriverState> state { Arc<DriverState>::make() };
-    auto             run(lf::TransferContext, lf::OutputSender<h::ResponseMessage>)
+    h::PreparedExchange prepared;
+    Script              script;
+    Arc<DriverState>    state;
+    Driver(h::ExchangeInput input, Script script)
+        : prepared(rstd::move(input.prepared)),
+          script(rstd::move(script)),
+          state(Arc<DriverState>::make(rstd::move(input.body))) {}
+    auto run(lf::TransferContext, lf::OutputSender<h::ResponseMessage>) const
         -> coro<lf::ProtocolCompletion>;
     void request_stop(lf::StopReason reason) const {
-        input.body.cancel();
+        state->upload.lock().unwrap()->cancel();
         auto f = state->body.lock().unwrap();
         if (f->is_some()) (*f)->cancel(reason);
     }
     auto release(lf::ReleaseContext) const -> coro<lf::Result<empty>> {
-        auto     closed = co_await input.body.close();
+        auto     closing = state->upload.lock().unwrap()->close();
+        auto     closed  = co_await rstd::move(closing);
         Duration delay;
         {
             auto f = script->lock().unwrap();
@@ -160,7 +167,8 @@ struct Impl<lifetchto::http::ExchangeBackend, test_http::Backend> : ImplBase<tes
 } // namespace rstd
 namespace test_http
 {
-inline auto Driver::run(lf::TransferContext context, lf::OutputSender<h::ResponseMessage> output)
+inline auto Driver::run(lf::TransferContext                  context,
+                        lf::OutputSender<h::ResponseMessage> output) const
     -> coro<lf::ProtocolCompletion> {
     auto attempt = context.begin_attempt();
     if (attempt.is_err())
@@ -170,13 +178,14 @@ inline auto Driver::run(lf::TransferContext context, lf::OutputSender<h::Respons
     {
         auto f     = script->lock().unwrap();
         auto index = f->requests.len();
-        f->requests.push(input.prepared.parts().clone());
+        f->requests.push(prepared.parts().clone());
         f->deadline = context.deadline();
         if (index < f->replies.len()) reply = rstd::move(f->replies[index]);
     }
     Vec<u8> bytes;
     for (;;) {
-        auto part = co_await input.body.next(usize(32));
+        auto reading = state->upload.lock().unwrap()->next(usize(32));
+        auto part    = co_await rstd::move(reading);
         if (part.is_err())
             co_return lf::ProtocolCompletion { Err(rstd::move(part).unwrap_err()),
                                                lf::RemoteOutcome::Unknown };
@@ -211,7 +220,7 @@ inline auto backend(const Script& script) -> Arc<rstd::dyn<h::ExchangeBackend>> 
 inline auto request(ref<str> url = "http://example.test/item"_str) -> ncrequest::Request {
     return ncrequest::Request::from_url(url).unwrap();
 }
-inline auto response(ncrequest::Session& session, ncrequest::Request request)
+inline auto response(const ncrequest::Session& session, ncrequest::Request request)
     -> coro<ncrequest::Result<Arc<ncrequest::Response>>> {
     auto sent = session.send(rstd::move(request));
     if (sent.is_err()) {

@@ -22,7 +22,7 @@ struct Fields {
 struct State {
     rstd::sync::Mutex<Fields> fields { Fields {} };
     lf::Event                 changed;
-    void                      stop(ws::WebSocketError error) {
+    void                      stop(ws::WebSocketError error) const {
         {
             auto f = fields.lock().unwrap();
             if (f->terminal.is_some()) return;
@@ -32,14 +32,14 @@ struct State {
         }
         changed.notify();
     }
-    void finish_write() {
+    void finish_write() const {
         {
             auto f = fields.lock().unwrap();
             if (f->writer.is_some()) (void)f->writer.take()->complete(Ok(empty {}));
         }
         changed.notify();
     }
-    void deliver() {
+    void deliver() const {
         {
             auto f = fields.lock().unwrap();
             ++f->receipts;

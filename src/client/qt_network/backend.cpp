@@ -88,6 +88,7 @@ struct Fields {
     Vec<rstd::tuple<Arc<Exchange>, Dispatch>> queued;
     bool                                      closed {}, finished {}, cache_ready {};
     Option<lf::FailureReport>                 initialization_error;
+    Option<lf::TaskControl>                   worker;
     usize                                     handles { 1 };
 };
 struct BackendState {
@@ -99,7 +100,6 @@ struct BackendState {
     Dispatch                  dispatch;
     WebSocketService          websockets;
     rstd::sync::Mutex<Fields> fields { Fields {} };
-    Option<lf::TaskControl>   worker;
     lf::Event                 changed;
     BackendState(Options options, QSslConfiguration ssl, QNetworkProxy proxy)
         : options(rstd::move(options)),
@@ -115,7 +115,7 @@ void stop(const Arc<BackendState>& state) {
     state->dispatch.notify();
 }
 void fail_pending(const Arc<BackendState>& state, const lf::Error& error) {
-    state->websockets.dispose();
+    state->websockets.dispose_pending();
     Vec<rstd::tuple<Arc<Exchange>, Dispatch>> queued;
     {
         auto f                  = state->fields.lock().unwrap();
@@ -141,7 +141,7 @@ public:
     }
     bool   isSequential() const override { return true; }
     qint64 bytesAvailable() const override {
-        return qint64((exchange_->window - exchange_->outgoing->available()).to_primitive()) +
+        return qint64((exchange_->window - exchange_->outgoing().available()).to_primitive()) +
                QIODevice::bytesAvailable();
     }
     bool   atEnd() const override { return eof_ && bytesAvailable() == 0; }
@@ -151,7 +151,7 @@ public:
     }
     qint64 readData(char* data, qint64 maximum) override {
         if (maximum <= 0) return 0;
-        auto ready = exchange_->outgoing->try_next(usize(maximum));
+        auto ready = exchange_->outgoing().try_next(usize(maximum));
         if (ready.is_err()) {
             exchange_->fail(rstd::move(ready).unwrap_err());
             return -1;
@@ -184,6 +184,7 @@ struct Active {
 };
 class Router : public QObject {
     Arc<BackendState>               state_;
+    WebSocketRouter                 websockets_;
     QNetworkAccessManager*          manager_;
     QEventLoop*                     loop_;
     QPointer<QAbstractNetworkCache> cache_;
@@ -286,16 +287,16 @@ class Router : public QObject {
             return;
         }
         head(active);
+        auto     incoming = active.exchange->incoming();
         unsigned batches {};
         while (batches++ < 4 && active.head && (active.readable || reply->isFinished()) &&
-               reply->bytesAvailable() > 0 && active.exchange->incoming->available() > usize()) {
-            auto maximum = rstd::min(active.exchange->incoming->available(), usize(16384));
+               reply->bytesAvailable() > 0 && incoming.available() > usize()) {
+            auto maximum = rstd::min(incoming.available(), usize(16384));
             auto part    = reply->read(qint64(maximum.to_primitive()));
             if (part.isEmpty()) break;
             active.received += u64(part.size());
-            auto sent = active.exchange->incoming->try_send(
-                Bytes::copy_from_slice(slice<u8>::from_raw_parts(
-                    reinterpret_cast<const rstd::byte*>(part.constData()), usize(part.size()))));
+            auto sent = incoming.try_send(Bytes::copy_from_slice(slice<u8>::from_raw_parts(
+                reinterpret_cast<const rstd::byte*>(part.constData()), usize(part.size()))));
             if (sent.is_err()) {
                 active.exchange->fail(rstd::move(sent).unwrap_err());
                 dispose(active);
@@ -303,10 +304,10 @@ class Router : public QObject {
             }
         }
         if (active.head && (active.readable || reply->isFinished()) &&
-            reply->bytesAvailable() > 0 && active.exchange->incoming->available() > usize())
+            reply->bytesAvailable() > 0 && incoming.available() > usize())
             active.dispatch.notify();
         if (active.upload) {
-            auto readable = active.exchange->outgoing->readable();
+            auto readable = active.exchange->outgoing().readable();
             if (readable.is_err() || *readable) active.upload->wake();
         }
         if (! reply->isFinished() || reply->bytesAvailable() > 0) return;
@@ -415,7 +416,11 @@ class Router : public QObject {
 
 public:
     Router(Arc<BackendState> state, QNetworkAccessManager* manager, QEventLoop* loop)
-        : QObject(manager), state_(rstd::move(state)), manager_(manager), loop_(loop) {
+        : QObject(manager),
+          state_(rstd::move(state)),
+          websockets_(state_->websockets),
+          manager_(manager),
+          loop_(loop) {
         cache_                                      = manager->cache();
         state_->fields.lock().unwrap()->cache_ready = ! cache_.isNull();
         if (state_->options.cache.is_some() && cache_) {
@@ -442,7 +447,7 @@ public:
             closing = f->closed;
         }
         if (closing) state_->websockets.stop();
-        state_->websockets.advance(this, ids.as_slice());
+        websockets_.advance(this, ids.as_slice());
         for (auto& entry : queued) {
             auto exchange = rstd::move(entry.get<0>());
             if (closing) {
@@ -464,7 +469,7 @@ public:
             else
                 ++i;
         }
-        if (closing && active_.is_empty() && state_->websockets.empty()) {
+        if (closing && active_.is_empty() && websockets_.empty()) {
             state_->dispatch.close();
             if (loop_)
                 loop_->quit();
@@ -475,7 +480,8 @@ public:
 
     ~Router() {
         state_->dispatch.close();
-        state_->websockets.dispose();
+        state_->websockets.stop();
+        websockets_.dispose();
         Vec<rstd::tuple<Arc<Exchange>, Dispatch>> queued;
         {
             auto f    = state_->fields.lock().unwrap();
@@ -558,7 +564,8 @@ struct Owner {
     void              request_stop(lf::StopReason) const { stop(state); }
     auto              release(lf::ReleaseContext) const -> coro<lf::Result<empty>> {
         stop(state);
-        if (state->worker.is_some()) (void)co_await state->worker->wait();
+        auto worker = state->fields.lock().unwrap()->worker.take();
+        if (worker.is_some()) (void)co_await worker->wait();
         co_return Ok(empty {});
     }
 };
@@ -567,10 +574,12 @@ struct Progress {
     Dispatch      dispatch;
     void          request_stop(lf::StopReason) const { exchange->stop(); }
     auto          run(lf::Cancellation cancellation) const -> coro<lf::Result<empty>> {
+        auto download = exchange->incoming();
+        auto upload   = exchange->outgoing();
         for (;;) {
             auto event    = exchange->changed.listen();
-            auto incoming = exchange->incoming->changed();
-            auto outgoing = exchange->outgoing->changed();
+            auto incoming = download.changed();
+            auto outgoing = upload.changed();
             if (exchange->fields.lock().unwrap()->done || cancellation.is_canceled())
                 co_return Ok(empty {});
             dispatch.notify();
@@ -587,7 +596,8 @@ struct Driver {
     auto              release(lf::ReleaseContext) const -> coro<lf::Result<empty>> {
         auto result = co_await release_exchange(exchange.clone());
         if (! exchange->fields.lock().unwrap()->dispatched) exchange->complete();
-        if (exchange->progress.is_some()) (void)co_await exchange->progress->wait();
+        auto progress = exchange->fields.lock().unwrap()->progress.take();
+        if (progress.is_some()) (void)co_await progress->wait();
         co_return rstd::move(result);
     }
     auto run(lf::TransferContext context, lf::OutputSender<h::ResponseMessage> output) const
@@ -600,7 +610,7 @@ struct Driver {
         if (bridge.is_err())
             co_return lf::ProtocolCompletion { Err(rstd::move(bridge).unwrap_err().error),
                                                lf::RemoteOutcome::NotDispatched };
-        exchange->progress = Some(rstd::move(bridge).unwrap());
+        exchange->fields.lock().unwrap()->progress = Some(rstd::move(bridge).unwrap());
         {
             auto f = backend->fields.lock().unwrap();
             if (f->closed)
@@ -695,26 +705,27 @@ auto Backend::make(lf::ResourceContext resources, Options options) -> lf::Result
     auto  state   = Arc<BackendState>::make(
         rstd::move(options), rstd::move(tls).unwrap(), rstd::move(native_proxy));
     bool ssl            = QSslSocket::supportsSsl();
-    state->capabilities = { .http1            = true,
-                            .https            = ssl,
-                            .tls_custom_ca    = ssl,
-                            .tls_identity     = ssl,
-                            .tls_verification = ssl,
-                            .proxy            = proxy_capabilities() };
+    auto& capabilities   = state.get_mut().unwrap()->capabilities;
+    capabilities         = { .http1            = true,
+                             .https            = ssl,
+                             .tls_custom_ca    = ssl,
+                             .tls_identity     = ssl,
+                             .tls_verification = ssl,
+                             .proxy            = proxy_capabilities() };
     if (state->options.cache.is_some())
-        state->capabilities.cache = { .provider            = h::CacheProvider::Backend,
-                                      .configured          = true,
-                                      .default_mode        = true,
-                                      .isolation           = h::CacheIsolation::Manager,
-                                      .network_observation = false,
-                                      .commit              = h::CacheCommit::BackendCompletion };
+        capabilities.cache = { .provider            = h::CacheProvider::Backend,
+                               .configured          = true,
+                               .default_mode        = true,
+                               .isolation           = h::CacheIsolation::Manager,
+                               .network_observation = false,
+                               .commit              = h::CacheCommit::BackendCompletion };
     auto attached = resources.attach(
         empty {}, Arc<rstd::dyn<lf::ManagedResource>>::make(Owner { state.clone() }));
     if (attached.is_err()) return Err(rstd::move(attached).unwrap_err().error);
     auto registration = Arc<lf::ResourceLease<empty>>::make(rstd::move(attached).unwrap());
     auto worker       = resources.spawn(Worker { state.clone(), resources.runtime() });
     if (worker.is_err()) return Err(rstd::move(worker).unwrap_err().error);
-    state->worker = Some(rstd::move(worker).unwrap());
+    state->fields.lock().unwrap()->worker = Some(rstd::move(worker).unwrap());
     if (manager) new Router(state.clone(), manager, nullptr);
     return Ok(Backend(rstd::move(state), rstd::move(registration)));
 }
@@ -776,13 +787,14 @@ auto Backend::operation(h::ExchangeInput input) const
     if (input.body.length() != input.prepared.upload().length)
         return Err(lf::Rejected<h::ExchangeInput> {
             lf::Error::Contract("upload metadata mismatch"_Str), rstd::move(input) });
-    auto exchange =
-        Arc<Exchange>::make(rstd::move(input), state_->options.window, state_->options.head_limit);
+    auto dispatch = state_->dispatch.operation();
+    auto exchange = Arc<Exchange>::make(rstd::move(input),
+                                        state_->options.window,
+                                        state_->options.head_limit,
+                                        Callback<void()>([dispatch = dispatch.clone()] {
+                                            dispatch.notify();
+                                        }));
     exchange->fields.lock().unwrap()->trailers_available = false;
-    auto dispatch                                        = state_->dispatch.operation();
-    exchange->wake = Callback<void()>([dispatch = dispatch.clone()] {
-        dispatch.notify();
-    });
     return Ok(lf::PreparedOperation<h::ResponseMessage>::make(
         Driver { state_.clone(), rstd::move(exchange), rstd::move(dispatch) }));
 }

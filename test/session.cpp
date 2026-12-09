@@ -13,12 +13,12 @@ struct Counts {
 };
 struct Source {
     Arc<rstd::sync::Mutex<Counts>> counts;
-    auto                           next() -> coro<lf::Result<Option<Bytes>>> {
+    auto                           next() const -> coro<lf::Result<Option<Bytes>>> {
         ++counts->lock().unwrap()->pulls;
         co_return Ok(None());
     }
-    void request_stop(lf::StopReason) { ++counts->lock().unwrap()->stops; }
-    auto release(lf::ReleaseContext) -> coro<lf::Result<empty>> {
+    void request_stop(lf::StopReason) const { ++counts->lock().unwrap()->stops; }
+    auto release(lf::ReleaseContext) const -> coro<lf::Result<empty>> {
         ++counts->lock().unwrap()->releases;
         co_await rstd::async::sleep(Duration::from_millis(u64(20)));
         ++counts->lock().unwrap()->finished;
@@ -114,7 +114,8 @@ TEST(session, CleanupReportPreservesDiagnosticsAndTotal) {
 namespace
 {
 struct Gate {
-    auto run(lf::TransferContext context, lf::OutputSender<empty>) -> coro<lf::ProtocolCompletion> {
+    auto run(lf::TransferContext context, lf::OutputSender<empty>) const
+        -> coro<lf::ProtocolCompletion> {
         co_await context.cancellation().stopped();
         co_return lf::ProtocolCompletion { Err(lf::Error::Canceled()),
                                            lf::RemoteOutcome::NotDispatched };

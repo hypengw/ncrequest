@@ -171,6 +171,7 @@ struct RawExchange {
 struct BackendFields {
     Vec<Arc<Exchange>>    queued;
     Vec<Arc<RawExchange>> raw;
+    Option<lf::TaskControl> worker;
     bool                  closed {};
     usize                 handles { 1 };
 };
@@ -178,7 +179,6 @@ struct BackendState {
     Options                          options;
     h::BackendIdentity               identity;
     rstd::sync::Mutex<BackendFields> fields { BackendFields {} };
-    Option<lf::TaskControl>          worker;
     explicit BackendState(Options options): options(rstd::move(options)) {}
 };
 void stop(const Arc<BackendState>& state) { state->fields.lock().unwrap()->closed = true; }
@@ -225,7 +225,7 @@ struct Active {
     }
     static auto read(char* bytes, size_t, size_t maximum, void* opaque) -> size_t {
         auto& self = *static_cast<Active*>(opaque);
-        auto  part = self.exchange->outgoing->try_next(usize(maximum));
+        auto  part = self.exchange->outgoing().try_next(usize(maximum));
         if (part.is_err()) {
             self.exchange->fail(rstd::move(part).unwrap_err());
             return CURL_READFUNC_ABORT;
@@ -243,7 +243,7 @@ struct Active {
     static auto write(char* bytes, size_t size, size_t count, void* opaque) -> size_t {
         auto& self   = *static_cast<Active*>(opaque);
         auto  length = size * count;
-        auto  sent   = self.exchange->incoming->try_send(Bytes::copy_from_slice(
+        auto  sent   = self.exchange->incoming().try_send(Bytes::copy_from_slice(
             slice<u8>::from_raw_parts(reinterpret_cast<const rstd::byte*>(bytes), usize(length))));
         if (sent.is_ok()) return length;
         if (sent.unwrap_err().is_Capacity()) {
@@ -724,7 +724,8 @@ struct Owner {
     void              request_stop(lf::StopReason) const { stop(state); }
     auto              release(lf::ReleaseContext) const -> coro<lf::Result<empty>> {
         stop(state);
-        if (state->worker.is_some()) (void)co_await state->worker->wait();
+        auto worker = state->fields.lock().unwrap()->worker.take();
+        if (worker.is_some()) (void)co_await worker->wait();
         co_return Ok(empty {});
     }
 };
@@ -885,7 +886,7 @@ auto Backend::make(lf::ResourceContext resources, Options options) -> lf::Result
     auto registration = Arc<lf::ResourceLease<empty>>::make(rstd::move(attached).unwrap());
     auto started      = resources.spawn(Worker { state.clone(), resources.runtime() });
     if (started.is_err()) return Err(rstd::move(started).unwrap_err().error);
-    state->worker = Some(rstd::move(started).unwrap());
+    state->fields.lock().unwrap()->worker = Some(rstd::move(started).unwrap());
     return Ok(Backend(rstd::move(state), rstd::move(registration)));
 }
 auto Backend::backend() const -> Arc<rstd::dyn<h::ExchangeBackend>> {

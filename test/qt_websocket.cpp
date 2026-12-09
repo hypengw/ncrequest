@@ -363,9 +363,31 @@ TEST(QtWebSocket, ProtocolValidationAndDroppedStreamStopTheOwner) {
 struct ExecutorProbe {
     rstd::sync::Mutex<Vec<int>> sequence { Vec<int> {} };
     lf::Event                   changed;
-    std::mutex                  gate;
-    std::condition_variable     progress;
-    bool                        allow {}, started {};
+
+    void block() const {
+        std::unique_lock lock(gate);
+        started = true;
+        changed.notify();
+        progress.wait(lock, [&] {
+            return allow;
+        });
+    }
+    bool entered() const {
+        std::lock_guard lock(gate);
+        return started;
+    }
+    void unblock() const {
+        {
+            std::lock_guard lock(gate);
+            allow = true;
+        }
+        progress.notify_all();
+    }
+
+private:
+    mutable std::mutex              gate;
+    mutable std::condition_variable progress;
+    mutable bool                    allow {}, started {};
 };
 struct TerminalProbe {
     rstd::sync::Mutex<Option<WebSocketClient>> client { None<WebSocketClient>() };
@@ -602,14 +624,7 @@ TEST(QtWebSocket, NativeCallbackThreadOrderAndActiveShutdownBarrier) {
             callbacks.message = [probe = probe.clone(), &thread, mode](liwebsocketo::Message) {
                 EXPECT_EQ(QThread::currentThread(), &thread);
                 probe->sequence.lock().unwrap()->push(1);
-                if (mode == 1) {
-                    std::unique_lock lock(probe->gate);
-                    probe->started = true;
-                    probe->changed.notify();
-                    probe->progress.wait(lock, [&] {
-                        return probe->allow;
-                    });
-                }
+                if (mode == 1) probe->block();
                 probe->changed.notify();
             };
             callbacks.error = [probe = probe.clone(), &thread](WebSocketStatus) {
@@ -646,12 +661,8 @@ TEST(QtWebSocket, NativeCallbackThreadOrderAndActiveShutdownBarrier) {
                             .is_ok());
             for (;;) {
                 auto event = probe->changed.listen();
-                bool ready;
-                if (mode == 1) {
-                    std::lock_guard lock(probe->gate);
-                    ready = probe->started;
-                } else
-                    ready = probe->sequence.lock().unwrap()->len() == usize(2);
+                bool ready = mode == 1 ? probe->entered()
+                                       : probe->sequence.lock().unwrap()->len() == usize(2);
                 if (ready) break;
                 co_await rstd::move(event);
             }
@@ -659,11 +670,7 @@ TEST(QtWebSocket, NativeCallbackThreadOrderAndActiveShutdownBarrier) {
                 auto interrupted = co_await rstd::async::timeout(client.shutdown().into_future(),
                                                                  Duration::from_millis(u64(2)));
                 EXPECT_TRUE(interrupted.is_err());
-                {
-                    std::lock_guard lock(probe->gate);
-                    probe->allow = true;
-                }
-                probe->progress.notify_all();
+                probe->unblock();
             } else {
                 EXPECT_TRUE(client.request_close().is_ok());
                 EXPECT_TRUE((co_await client.close()).is_ok());
