@@ -169,11 +169,11 @@ struct RawExchange {
     }
 };
 struct BackendFields {
-    Vec<Arc<Exchange>>    queued;
-    Vec<Arc<RawExchange>> raw;
+    Vec<Arc<Exchange>>      queued;
+    Vec<Arc<RawExchange>>   raw;
     Option<lf::TaskControl> worker;
-    bool                  closed {};
-    usize                 handles { 1 };
+    bool                    closed {};
+    usize                   handles { 1 };
 };
 struct BackendState {
     Options                          options;

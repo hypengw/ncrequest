@@ -1,3 +1,15 @@
+<release version="0.2.5" date="2026-12-11">
+  <description>
+    <ul>
+      <li>Use the session allocator for response buffers.</li>
+      <li>Support shared allocators in response bodies.</li>
+      <li>Use the session allocator for WebSocket buffers.</li>
+      <li>Initialize WebSocket backends before sharing the Session.</li>
+      <li>Fix shared Exchange state access.</li>
+      <li>Fix shared state access in the Qt WebSocket backend.</li>
+    </ul>
+  </description>
+</release>
 <release version="0.2.4" date="2026-11-25">
   <description>
     <ul>

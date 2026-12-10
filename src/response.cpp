@@ -13,7 +13,9 @@ struct BodyState {
     rstd::sync::atomic::Atomic<bool>                      busy { false }, started { false };
     BodyState(lifetchto::Transfer<lifetchto::http::ResponseMessage> transfer,
               lifetchto::http::ResponseBody body, usize limit, SharedAllocator buffer_allocator)
-        : transfer(rstd::move(transfer)), body(rstd::move(body)), limit(limit),
+        : transfer(rstd::move(transfer)),
+          body(rstd::move(body)),
+          limit(limit),
           buffer_allocator(rstd::move(buffer_allocator)) {}
 };
 void stop_body(const Arc<BodyState>& state) {
@@ -63,8 +65,8 @@ auto collect_body(Arc<BodyState> state, usize limit, SharedAllocator allocator)
     if (state->started.exchange(true)) co_return Err(Error::Consumed());
     guard.complete = false;
     limit          = rstd::cmp::min(limit, state->limit);
-    auto result    = co_await lihttpto::collect_body(CollectionSource { state.clone() }, limit,
-                                                    rstd::move(allocator));
+    auto result    = co_await lihttpto::collect_body(
+        CollectionSource { state.clone() }, limit, rstd::move(allocator));
     if (result.is_err()) {
         stop_body(state);
         (void)co_await state->transfer.control().wait();
@@ -78,7 +80,7 @@ auto collect_body(Arc<BodyState> state, usize limit, SharedAllocator allocator)
 }
 auto text_body(Arc<BodyState> state, usize limit) -> coro<Result<String>> {
     auto allocator = state->buffer_allocator.clone();
-    auto result = co_await collect_body(rstd::move(state), limit, rstd::move(allocator));
+    auto result    = co_await collect_body(rstd::move(state), limit, rstd::move(allocator));
     if (result.is_err()) co_return Err(rstd::move(result).unwrap_err());
     auto text = rstd::str_::from_utf8(result->as_slice());
     if (text.is_err()) co_return Err(Error::decode(rstd::move(text).unwrap_err()));
@@ -86,7 +88,7 @@ auto text_body(Arc<BodyState> state, usize limit) -> coro<Result<String>> {
 }
 auto json_body(Arc<BodyState> state, usize limit) -> coro<Result<rstd::json::Value>> {
     auto allocator = state->buffer_allocator.clone();
-    auto result = co_await collect_body(rstd::move(state), limit, rstd::move(allocator));
+    auto result    = co_await collect_body(rstd::move(state), limit, rstd::move(allocator));
     if (result.is_err()) co_return Err(rstd::move(result).unwrap_err());
     auto value = rstd::json::from_slice(result->as_slice());
     if (value.is_err()) co_return Err(Error::decode(rstd::move(value).unwrap_err()));
@@ -148,7 +150,7 @@ auto Response::make(lifetchto::Transfer<lifetchto::http::ResponseMessage> transf
                     lifetchto::http::ExecutionObserver execution, usize limit,
                     SharedAllocator buffer_allocator) -> Arc<Response> {
     auto facts = execution.snapshot();
-    auto body = ResponseBody(Arc<BodyState>::make(
+    auto body  = ResponseBody(Arc<BodyState>::make(
         rstd::move(transfer), rstd::move(message.body), limit, rstd::move(buffer_allocator)));
     return Arc<Response>::make(ConstructionKey {},
                                rstd::move(message.head),
@@ -170,7 +172,8 @@ auto Response::trailers() const -> Result<Option<lihttpto::Headers>> {
 }
 auto Response::collect_bytes(ResponseBody body, usize limit, Option<SharedAllocator> allocator)
     -> coro<Result<Bytes>> {
-    co_return co_await (allocator ? body.collect(limit, allocator.take().unwrap()) : body.collect(limit));
+    co_return co_await (allocator ? body.collect(limit, allocator.take().unwrap())
+                                  : body.collect(limit));
 }
 auto Response::collect_text(ResponseBody body, Option<usize> limit) -> coro<Result<String>> {
     co_return co_await (limit.is_some() ? body.text(*limit) : body.text());

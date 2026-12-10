@@ -104,7 +104,9 @@ auto Session::cache_capabilities() const -> http::CacheCapabilities {
     return state_->client.cache_capabilities();
 }
 auto Session::resources() const -> lifetchto::ResourceContext { return state_->client.resources(); }
-auto Session::buffer_allocator() const -> SharedAllocator { return state_->buffer_allocator.clone(); }
+auto Session::buffer_allocator() const -> SharedAllocator {
+    return state_->buffer_allocator.clone();
+}
 auto Session::websocket_backend() const -> Option<Arc<rstd::dyn<WebSocketBackend>>> {
     return state_->websocket.clone();
 }
@@ -137,22 +139,22 @@ auto Session::make(rstd::async::RuntimeHandle runtime, http::TransportOptions tr
     auto made = lifetchto::Engine::make(rstd::move(runtime));
     if (made.is_err()) return Err(Error::Transport(rstd::move(made).unwrap_err()));
     auto engine  = Arc<lifetchto::Engine>::make(rstd::move(made).unwrap());
-    auto backend = http::NativeBackend::make(engine->resources(), rstd::move(transport),
-                                             options.buffer_allocator.clone());
+    auto backend = http::NativeBackend::make(
+        engine->resources(), rstd::move(transport), options.buffer_allocator.clone());
     if (backend.is_err()) return Err(Error::Transport(rstd::move(backend).unwrap_err()));
     auto client = http::Client::make(
         engine->handle(), http::BackendBinding::Owned(backend->backend()), options.http.clone());
     if (client.is_err()) return Err(Error::Transport(rstd::move(client).unwrap_err()));
-    auto state = Arc<SessionState>::make(
-        Some(rstd::move(engine)), rstd::move(client).unwrap(), options.response,
-        options.buffer_allocator.clone());
+    auto state = Arc<SessionState>::make(Some(rstd::move(engine)),
+                                         rstd::move(client).unwrap(),
+                                         options.response,
+                                         options.buffer_allocator.clone());
     return Ok(Arc<Session>::make(ConstructionKey {}, rstd::move(state)));
 }
-auto Session::from_client(http::Client client, ResponseOptions options, SharedAllocator buffer_allocator)
-    -> Result<Arc<Session>> {
-    auto state =
-        Arc<SessionState>::make(None<Arc<lifetchto::Engine>>(), rstd::move(client), options,
-                                rstd::move(buffer_allocator));
+auto Session::from_client(http::Client client, ResponseOptions options,
+                          SharedAllocator buffer_allocator) -> Result<Arc<Session>> {
+    auto state = Arc<SessionState>::make(
+        None<Arc<lifetchto::Engine>>(), rstd::move(client), options, rstd::move(buffer_allocator));
     return Ok(Arc<Session>::make(ConstructionKey {}, rstd::move(state)));
 }
 auto Session::from_http_backend(lifetchto::EngineHandle engine, const http::BackendBinding& backend,
@@ -208,9 +210,8 @@ auto Session::send(Request request, Option<Arc<RequestControl>> control) const -
     }
     auto transfer = rstd::move(accepted).unwrap();
     if (control.is_some()) (*control)->bind(transfer.control());
-    return Ok(PendingResponse(
-        Arc<PendingState>::make(rstd::move(transfer), rstd::move(observer), limit,
-                                 state_->buffer_allocator.clone())));
+    return Ok(PendingResponse(Arc<PendingState>::make(
+        rstd::move(transfer), rstd::move(observer), limit, state_->buffer_allocator.clone())));
 }
 auto Session::get(Request request, Option<Arc<RequestControl>> control) const -> Submission {
     request.set_method(lihttpto::Method::parse(method::get).unwrap());

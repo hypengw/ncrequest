@@ -704,14 +704,14 @@ auto Backend::make(lf::ResourceContext resources, Options options) -> lf::Result
     auto* manager = options.manager;
     auto  state   = Arc<BackendState>::make(
         rstd::move(options), rstd::move(tls).unwrap(), rstd::move(native_proxy));
-    bool ssl            = QSslSocket::supportsSsl();
-    auto& capabilities   = state.get_mut().unwrap()->capabilities;
-    capabilities         = { .http1            = true,
-                             .https            = ssl,
-                             .tls_custom_ca    = ssl,
-                             .tls_identity     = ssl,
-                             .tls_verification = ssl,
-                             .proxy            = proxy_capabilities() };
+    bool  ssl          = QSslSocket::supportsSsl();
+    auto& capabilities = state.get_mut().unwrap()->capabilities;
+    capabilities       = { .http1            = true,
+                           .https            = ssl,
+                           .tls_custom_ca    = ssl,
+                           .tls_identity     = ssl,
+                           .tls_verification = ssl,
+                           .proxy            = proxy_capabilities() };
     if (state->options.cache.is_some())
         capabilities.cache = { .provider            = h::CacheProvider::Backend,
                                .configured          = true,

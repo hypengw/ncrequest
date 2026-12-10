@@ -89,7 +89,7 @@ struct Exchange {
 struct UploadTask {
     Arc<Exchange> exchange;
     auto          run(lf::Cancellation) const -> coro<lf::Result<empty>> {
-        auto                  stop = exchange->upload_stop.clone();
+        auto                  stop     = exchange->upload_stop.clone();
         auto                  outgoing = exchange->outgoing();
         lihttpto::BodyEncoder validator(
             { lihttpto::BodyKind::UntilEof }, exchange->window, exchange->prepared.upload().length);
@@ -165,7 +165,7 @@ auto begin_exchange(Arc<Exchange> exchange, lf::TransferContext context)
     auto outgoing = co_await lf::ByteQueue::make(context.resources(), exchange->window);
     if (outgoing.is_err()) co_return Err(rstd::move(outgoing).unwrap_err());
     {
-        auto f = exchange->fields.lock().unwrap();
+        auto f      = exchange->fields.lock().unwrap();
         f->outgoing = Some(rstd::move(outgoing).unwrap());
         if (f->error.is_some()) co_return Err(f->error.take().unwrap());
     }
@@ -254,7 +254,7 @@ auto release_exchange(Arc<Exchange> exchange) -> coro<lf::Result<empty>> {
         auto body = exchange->upload.lock().unwrap();
         return body->close();
     }();
-    auto result = co_await rstd::move(closed);
+    auto result  = co_await rstd::move(closed);
     auto buffers = [&] {
         auto f     = exchange->fields.lock().unwrap();
         auto clone = [](const Option<lf::ByteQueue>& queue) {

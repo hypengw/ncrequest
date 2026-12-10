@@ -92,15 +92,17 @@ TEST(http, CollectionKeepsTheAllocatorAndReportsAllocationFailure) {
     auto runtime = rstd::async::RuntimeBuilder::current_thread().enable_all().build().unwrap();
     auto task    = [&]() -> coro<empty> {
         using namespace rstd::alloc;
-        auto engine  = lf::Engine::make(runtime.handle()).unwrap();
-        auto script  = Script::make(State {});
+        auto engine = lf::Engine::make(runtime.handle()).unwrap();
+        auto script = Script::make(State {});
         auto session =
             Session::from_http_backend(engine.handle(), h::BackendBinding::Shared(backend(script)))
                 .unwrap();
-        auto tracker = SharedTrackingAllocator<VirtualMemoryAllocator>::make(VirtualMemoryAllocator {});
-        auto value   = (co_await response(*session, request())).unwrap();
+        auto tracker =
+            SharedTrackingAllocator<VirtualMemoryAllocator>::make(VirtualMemoryAllocator {});
+        auto value = (co_await response(*session, request())).unwrap();
         {
-            auto bytes = (co_await value->bytes(usize(7), SharedAllocator::make(tracker.clone()))).unwrap();
+            auto bytes =
+                (co_await value->bytes(usize(7), SharedAllocator::make(tracker.clone()))).unwrap();
             EXPECT_EQ(bytes.as_slice(), "payload"_str.as_bytes());
             EXPECT_TRUE(tracker.snapshot().live_bytes >= u64(7));
         }

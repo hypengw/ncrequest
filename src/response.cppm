@@ -50,8 +50,7 @@ class Response {
     rstd::sync::Mutex<Option<ResponseBody>> body_;
     static auto make(lifetchto::Transfer<lifetchto::http::ResponseMessage>,
                      lifetchto::http::ResponseMessage, lifetchto::http::ExecutionObserver, usize,
-                     rstd::alloc::SharedAllocator)
-        -> Arc<Response>;
+                     rstd::alloc::SharedAllocator) -> Arc<Response>;
     static auto collect_bytes(ResponseBody body, usize limit,
                               Option<rstd::alloc::SharedAllocator> allocator)
         -> coro<Result<Bytes>>;

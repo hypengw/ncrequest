@@ -40,11 +40,11 @@ struct NativeWebSocketWire {
 };
 using WebSocketDriver = liwebsocketo::WebSocketConnection<NativeWebSocketWire>;
 struct NativeWebSocketState {
-    WebSocketDriver               driver;
-    Arc<NativeWebSocketWireState> wire;
-    lf::TransferControl           control;
+    WebSocketDriver                               driver;
+    Arc<NativeWebSocketWireState>                 wire;
+    lf::TransferControl                           control;
     rstd::sync::Mutex<Option<lf::ResourcePermit>> tasks { None<lf::ResourcePermit>() };
-    rstd::sync::Mutex<empty>      access { empty {} };
+    rstd::sync::Mutex<empty>                      access { empty {} };
     NativeWebSocketState(WebSocketDriver driver, Arc<NativeWebSocketWireState> wire,
                          lf::TransferControl control)
         : driver(rstd::move(driver)), wire(rstd::move(wire)), control(rstd::move(control)) {}

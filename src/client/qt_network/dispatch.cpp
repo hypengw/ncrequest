@@ -9,10 +9,10 @@ using namespace rstd::prelude;
 namespace ncrequest::client::qt_network
 {
 struct DispatchFields {
-    QObject*       target {};
-    usize          posts {}, next { 1 };
-    bool           closed {}, pending {};
-    Vec<usize>     ready;
+    QObject*   target {};
+    usize      posts {}, next { 1 };
+    bool       closed {}, pending {};
+    Vec<usize> ready;
 };
 struct DispatchState {
     mutable QMutex         gate;

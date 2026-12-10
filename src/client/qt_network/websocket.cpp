@@ -263,7 +263,7 @@ struct WsDriver {
             co_return lf::ProtocolCompletion { Err(rstd::move(permit).unwrap_err()),
                                                lf::RemoteOutcome::NotDispatched };
         state->fields.lock().unwrap()->native_buffer = Some(rstd::move(permit).unwrap());
-        bool queued          = false;
+        bool queued                                  = false;
         {
             auto f = service->fields.lock().unwrap();
             if (! f->closed) {
