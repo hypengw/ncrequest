@@ -20,7 +20,7 @@ public:
     ResponseBody(const ResponseBody&) = delete;
     auto operator=(ResponseBody&&) noexcept -> ResponseBody&;
     ~ResponseBody();
-    auto next() -> coro<Result<Option<Bytes>>>;
+    auto next() const -> coro<Result<Option<Bytes>>>;
     auto collect() -> coro<Result<Bytes>>;
     auto collect(usize limit) -> coro<Result<Bytes>>;
     auto collect(usize limit, rstd::alloc::SharedAllocator allocator) -> coro<Result<Bytes>>;

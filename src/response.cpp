@@ -102,7 +102,7 @@ auto ResponseBody::operator=(ResponseBody&& other) noexcept -> ResponseBody& {
     }
     return *this;
 }
-auto ResponseBody::next() -> coro<Result<Option<Bytes>>> { return read_body(state_.clone()); }
+auto ResponseBody::next() const -> coro<Result<Option<Bytes>>> { return read_body(state_.clone()); }
 auto ResponseBody::collect() -> coro<Result<Bytes>> { return collect(state_->limit); }
 auto ResponseBody::collect(usize limit) -> coro<Result<Bytes>> {
     return collect(limit, state_->buffer_allocator.clone());
