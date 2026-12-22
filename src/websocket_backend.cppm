@@ -186,8 +186,7 @@ struct WebSocketBackend {
 export namespace rstd
 {
 template<>
-struct Impl<clone::Clone, ncrequest::WebSocketStatus>
-    : DefaultInImpl<clone::Clone, ncrequest::WebSocketStatus> {
+struct Impl<clone::Clone, ncrequest::WebSocketStatus> : ImplBase<ncrequest::WebSocketStatus> {
     auto clone() const { return this->self().clone(); }
 };
 template<>
@@ -216,8 +215,7 @@ template<>
 struct Impl<fmt::Debug, ncrequest::WebSocketStatus>
     : Impl<fmt::Display, ncrequest::WebSocketStatus> {};
 template<>
-struct Impl<error::Error, ncrequest::WebSocketError>
-    : DefaultInImpl<error::Error, ncrequest::WebSocketError> {
+struct Impl<error::Error, ncrequest::WebSocketError> : ImplBase<ncrequest::WebSocketError> {
     auto source() const noexcept -> Option<error::ErrorRef> {
         const auto& cause = this->self().cause();
         if (cause.is_some()) return Some(dyn<error::Error>::from_ref(*cause));

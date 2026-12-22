@@ -80,8 +80,7 @@ template<>
 struct Impl<fmt::Debug, ncrequest::client::curl::Error>
     : Impl<fmt::Display, ncrequest::client::curl::Error> {};
 template<>
-struct Impl<error::Error, ncrequest::client::curl::Error>
-    : DefaultInImpl<error::Error, ncrequest::client::curl::Error> {};
+struct Impl<error::Error, ncrequest::client::curl::Error> {};
 template<>
 struct Impl<lifetchto::http::ExchangeBackend, ncrequest::client::curl::Backend>
     : ImplBase<ncrequest::client::curl::Backend> {

@@ -106,8 +106,7 @@ template<>
 struct Impl<fmt::Debug, ncrequest::client::qt_network::WebSocketNativeError>
     : Impl<fmt::Display, ncrequest::client::qt_network::WebSocketNativeError> {};
 template<>
-struct Impl<error::Error, ncrequest::client::qt_network::WebSocketNativeError>
-    : DefaultInImpl<error::Error, ncrequest::client::qt_network::WebSocketNativeError> {};
+struct Impl<error::Error, ncrequest::client::qt_network::WebSocketNativeError> {};
 template<>
 struct Impl<fmt::Display, ncrequest::client::qt_network::Error>
     : ImplBase<ncrequest::client::qt_network::Error> {
@@ -120,8 +119,7 @@ template<>
 struct Impl<fmt::Debug, ncrequest::client::qt_network::Error>
     : Impl<fmt::Display, ncrequest::client::qt_network::Error> {};
 template<>
-struct Impl<error::Error, ncrequest::client::qt_network::Error>
-    : DefaultInImpl<error::Error, ncrequest::client::qt_network::Error> {};
+struct Impl<error::Error, ncrequest::client::qt_network::Error> {};
 template<>
 struct Impl<lifetchto::http::ExchangeBackend, ncrequest::client::qt_network::Backend>
     : ImplBase<ncrequest::client::qt_network::Backend> {

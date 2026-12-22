@@ -47,7 +47,7 @@ struct Impl<fmt::Display, ncrequest::Error> : ImplBase<ncrequest::Error> {
 template<>
 struct Impl<fmt::Debug, ncrequest::Error> : Impl<fmt::Display, ncrequest::Error> {};
 template<>
-struct Impl<error::Error, ncrequest::Error> : DefaultInImpl<error::Error, ncrequest::Error> {
+struct Impl<error::Error, ncrequest::Error> : ImplBase<ncrequest::Error> {
     auto source() const noexcept -> Option<error::ErrorRef> {
         const auto& e = this->self();
         if (e.is_Transport()) return Some(dyn<error::Error>::from_ref(e.as_Transport().cause));
